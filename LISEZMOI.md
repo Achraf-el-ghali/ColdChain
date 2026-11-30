@@ -18,11 +18,13 @@ En ligne : **https://achraf.pythonanywhere.com/**
 | Escalade | **op1** (alerte), **op2** (sévère), **op3** (critique) selon le compteur — seuils réglables par l'admin |
 | Comptes | 1 **admin** (règle la plage et les seuils, crée les comptes) + **3 opérateurs** (nom, prénom, e-mail, chat_id Telegram) |
 | Journal d'incidents | début, fin, **durée**, températures mini/maxi, niveau atteint, **accusé de réception (une seule fois par incident)**, **commentaires** des opérateurs, chronologie, notifications envoyées |
+| Archivage / historique | bouton **« Archiver »** (incidents terminés), page **Historique** `/journal/archives/`, « Archiver tous les terminés », sortie des archives |
+| LED (actionneur MQTT) | boutons **LED ON / LED OFF** du tableau de bord → topic `devices/esp8266-001/cmd/led` ; LED allumée **automatiquement** pendant un incident ; confirmation par la carte (`devices/esp8266-001/state/led`) |
 | Alertes | Telegram (avec bouton **« ✅ J'ai vu »**) + Gmail ; retour à la normale ; prise en charge ; **capteur hors ligne** |
 | Tableau de bord | jauge animée, compteur et escalade op1/op2/op3, graphique interactif avec la bande 2–8 °C, 5 dernières mesures (colonnes du tableau du prof), conformité 24 h, son d'alarme, notifications animées |
 | Exports | journal et mesures en CSV (Excel) |
-| MQTT | broker **Mosquitto** + `python manage.py mqtt_subscriber` (topics `coldchain/+/mesure` et `sensors/+/dht11` du TP) |
-| Qualité | **30 tests automatiques**, secrets dans `.env`, code commenté en français |
+| MQTT | broker **Mosquitto** + `python manage.py mqtt_subscriber` (topics `coldchain/+/mesure` et `sensors/+/dht11` du TP) ; code ESP **MQTT** dans `arduino/ColdChain_ESP8266_MQTT/` |
+| Qualité | **40 tests automatiques**, secrets dans `.env`, code commenté en français |
 
 ## 2. Structure du projet
 
@@ -39,11 +41,13 @@ ColdChain/
 │   ├── api.py                 API REST (Dlist, Dhtviews + état, incidents, accusé, commentaires)
 │   ├── views.py               pages : tableau de bord, journal, connexion, exports, webhook Telegram
 │   ├── admin.py               administration (configuration, comptes opérateurs, journal)
-│   ├── tests.py               30 tests automatiques
+│   ├── tests.py               40 tests automatiques
 │   ├── templates/             base, dashboard, journal, journal_detail, connexion
 │   └── management/commands/   init_coldchain, simuler_capteur, mqtt_subscriber,
 │                              verifier_capteur, telegram_webhook
-└── arduino/ColdChain_ESP8266/ColdChain_ESP8266.ino
+└── arduino/
+    ├── ColdChain_ESP8266/ColdChain_ESP8266.ino            version HTTP (PythonAnywhere)
+    └── ColdChain_ESP8266_MQTT/ColdChain_ESP8266_MQTT.ino  version MQTT (Mosquitto + LED)
 ```
 
 ## 3. Installation (PC, terminal PyCharm)
@@ -65,8 +69,9 @@ crée `op1`, `op2`, `op3` (niveaux 1, 2, 3).
 
 | Page / API | URL |
 |---|---|
-| **Tableau de bord** | `/` |
+| **Tableau de bord** | `/` (et `/api/dashboard/`, adresse du TP MQTT) |
 | **Journal des incidents** | `/journal/` — détail : `/journal/<n°>/` |
+| **Historique (archives)** | `/journal/archives/` |
 | Connexion opérateurs | `/connexion/` |
 | Administration | `/admin/` |
 | Mesures (GET) — TP | `/api/get` |
@@ -76,6 +81,8 @@ crée `op1`, `op2`, `op3` (niveaux 1, 2, 3).
 | Incidents (JSON) | `/api/incidents/`, `/api/incidents/<n°>/` |
 | Accusé de réception (POST, connecté) | `/api/incidents/<n°>/accuser/` |
 | Commentaire (POST, connecté) | `/api/incidents/<n°>/commentaires/` `{"texte": "..."}` |
+| Archiver un incident terminé (POST, connecté) | `/api/incidents/<n°>/archiver/` |
+| **LED** (MQTT) | `POST /api/led/` `{"etat": "ON"}` ; comme le TP : `/api/led/?cmd=ON`, `/api/led/on/`, `/api/led/off/` ; état : `/api/led/etat/` |
 | Exports Excel (connecté) | `/export/mesures.csv`, `/export/incidents.csv` |
 
 JSON envoyé par l'ESP : `{"temp": 5.4, "hum": 55.2}`.
@@ -138,12 +145,22 @@ Trouver le chat_id d'un opérateur : il envoie `/start` au bot, puis
    ou `mosquitto_pub -h 127.0.0.1 -t sensors/test/dht11 -m "{\"temperature\":9.5,\"humidity\":40}"`
 
 Un message MQTT suit **exactement** le même chemin qu'une mesure HTTP (validation, incident, compteur, journal, alertes).
+
+**LED (actionneur)** : boutons LED ON / LED OFF du tableau de bord, ou
+`mosquitto_pub -h 127.0.0.1 -t devices/esp8266-001/cmd/led -m "ON"`. La carte (code
+`arduino/ColdChain_ESP8266_MQTT`) applique la commande et renvoie l'état sur `devices/esp8266-001/state/led`
+(affiché « ✔ confirmé par la carte »). Pendant un incident, Django publie ON automatiquement, puis OFF au
+retour à la normale (désactivable dans Configuration). Si le broker est arrêté, le tableau de bord l'indique
+(« broker MQTT injoignable ») et l'API répond 503.
+
+**ESP en MQTT** : ouvrir `arduino/ColdChain_ESP8266_MQTT/ColdChain_ESP8266_MQTT.ino`, installer la
+bibliothèque **PubSubClient**, mettre le Wi-Fi et l'**IP du PC** (`MQTT_SERVER`), téléverser.
 PythonAnywhere (compte gratuit) ne peut pas héberger un broker : MQTT s'utilise sur le PC / réseau local.
 
 ## 9. Tests
 
 ```powershell
-.\.venv\Scripts\python.exe manage.py test DHT                     # 30 tests automatiques
+.\.venv\Scripts\python.exe manage.py test DHT                     # 40 tests automatiques
 .\.venv\Scripts\python.exe manage.py simuler_capteur --scenario prof      # tableau du prof
 .\.venv\Scripts\python.exe manage.py simuler_capteur --scenario incident  # escalade op1 -> op3
 & C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File .\test_alertes.ps1
@@ -185,3 +202,5 @@ Puis onglet **Web** → **Reload**. Compléter le `.env` en ligne (Gmail, Telegr
 | Tout est « hors plage » | normal à température ambiante (~22 °C) : la plage est 2–8 °C. Pour la démo, changer la plage dans /admin → Configuration. |
 | « Capteur hors ligne » | aucune mesure depuis le délai de la configuration (augmenter à 1500 s en mode 20 min). |
 | `mqtt_subscriber` : broker injoignable | Mosquitto non démarré (`net start mosquitto`) ou port 1883 bloqué. |
+| LED : « broker MQTT injoignable » (503) | même cause ; sur PythonAnywhere la LED MQTT n'est pas disponible (pas de broker). |
+| Un incident n'apparaît plus dans le journal | il a été archivé : voir **Historique** (`/journal/archives/`). |

@@ -44,12 +44,19 @@ Je lance `python manage.py simuler_capteur --scenario incident` (ou je réchauff
 - Je dis : « op1 est prévenu au compteur 1, op2 au compteur 3, op3 au compteur 5 — chacun une seule fois. »
 - Quand la température redescend : « ✅ retour à la normale », avec la durée de l'incident.
 
+## 4 bis. La LED par MQTT (1 min, avec Mosquitto)
+
+Terminal : `python manage.py mqtt_subscriber` → « MQTT connecté ». Je clique **LED ON** : l'ampoule du
+tableau de bord s'allume, la LED de la carte aussi, et « ✔ confirmé par la carte » s'affiche. Je dis :
+« Django publie ON sur `devices/esp8266-001/cmd/led` ; la carte est abonnée à ce topic et renvoie son état. »
+Pendant l'incident, la LED s'est allumée toute seule.
+
 ## 5. Le journal d'incidents (1 min 30)
 
 `/journal/` → l'incident : début, fin, **durée**, températures mini/maxi, niveau atteint, **chronologie**.
 Je me connecte comme opérateur → **« J'accuse réception »** → un 2e clic est refusé (une seule fois par incident).
 J'ajoute un commentaire : « Journalisation aujourd'hui à 7 h : porte du frigo restée ouverte, refermée à 7 h 20. »
-J'exporte le journal en Excel.
+J'exporte le journal en Excel. L'incident terminé → **« Archiver »** → il passe dans **Historique**.
 
 ## 6. L'administration (30 s)
 

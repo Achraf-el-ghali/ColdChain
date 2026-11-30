@@ -51,6 +51,15 @@ tableau de bord s'allume, la LED de la carte aussi, et « ✔ confirmé par la c
 « Django publie ON sur `devices/esp8266-001/cmd/led` ; la carte est abonnée à ce topic et renvoie son état. »
 Pendant l'incident, la LED s'est allumée toute seule.
 
+## 4 ter. Plusieurs brokers (1 min) — « architecture edge / cloud »
+
+Je montre la carte **🛰️ Supervision des brokers** : Mosquitto (PC) et HiveMQ public **connectés**, latence
+(~15 ms en local, ~80–110 ms sur Internet), nombre de messages. Je dis : « Le subscriber écoute plusieurs
+brokers en parallèle ; une même mesure reçue deux fois n'est enregistrée qu'une fois ; si Mosquitto tombe,
+l'ESP bascule tout seul sur le broker Internet. » J'arrête Mosquitto (`net stop mosquitto`) : sa carte passe
+**hors ligne**, l'autre continue. Le pont envoie tout au site PythonAnywhere, et le bouton LED du site en ligne
+allume la carte à travers le pont.
+
 ## 5. Le journal d'incidents (1 min 30)
 
 `/journal/` → l'incident : début, fin, **durée**, températures mini/maxi, niveau atteint, **chronologie**.
@@ -96,6 +105,11 @@ renvoie l'erreur 409.
 **Et si le capteur tombe en panne ?**
 Alerte « capteur hors ligne » si aucune mesure n'arrive pendant le délai configuré (90 s en démo, 1500 s en mode
 20 min), puis « capteur de nouveau en ligne ».
+
+**Pourquoi plusieurs brokers ?**
+Disponibilité (si un broker tombe, l'autre prend le relais), et architecture hybride : le broker local donne
+la faible latence et marche sans Internet ; le broker cloud rend les données accessibles de partout. Le
+subscriber dédoublonne, et le pont contourne la limite de PythonAnywhere gratuit (pas de MQTT sortant).
 
 **MQTT ou HTTP ?**
 HTTP (requête / réponse) est simple et passe partout (PythonAnywhere) ; MQTT (publish / subscribe via le broker

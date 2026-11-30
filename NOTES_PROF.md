@@ -16,6 +16,7 @@
 > | Broker MQTT Mosquitto | `python manage.py mqtt_subscriber` (+ simulateur `--mqtt`) |
 > | TP MQTT : LED ON / OFF via `devices/esp8266-001/cmd/led` | boutons du tableau de bord + `/api/led/?cmd=ON`, `/api/led/on/`, `/api/led/off/` ; code ESP MQTT |
 > | TP MQTT : `/api/dashboard/` | même tableau de bord que `/` |
+> | Bonus : plusieurs brokers | Mosquitto + broker.hivemq.com (+ HiveMQ Cloud TLS), supervision, anti-doublon, basculement ESP, pont vers PythonAnywhere |
 > | TP dashboard étape 1 : incident 2–8 °C + affichage conditionnel des opérateurs | bandeau d'incident + cases op1/op2/op3 qui s'allument |
 > | Étape 2 : accusé de réception et commentaires | tableau de bord, journal, bouton Telegram |
 > | Étape 3 : modèle Incident en base | `Incident` (migration 0002) |

@@ -23,8 +23,9 @@ En ligne : **https://achraf.pythonanywhere.com/**
 | Alertes | Telegram (avec bouton **« ✅ J'ai vu »**) + Gmail ; retour à la normale ; prise en charge ; **capteur hors ligne** |
 | Tableau de bord | jauge animée, compteur et escalade op1/op2/op3, graphique interactif avec la bande 2–8 °C, 5 dernières mesures (colonnes du tableau du prof), conformité 24 h, son d'alarme, notifications animées |
 | Exports | journal et mesures en CSV (Excel) |
+| **Multi-brokers** | **Mosquitto (PC)** + **broker.hivemq.com** (Internet) + **HiveMQ Cloud TLS** (optionnel) écoutés en parallèle, anti-doublon, latence mesurée, **supervision** sur le tableau de bord, **pont** MQTT → PythonAnywhere, **basculement automatique** de l'ESP |
 | MQTT | broker **Mosquitto** + `python manage.py mqtt_subscriber` (topics `coldchain/+/mesure` et `sensors/+/dht11` du TP) ; code ESP **MQTT** dans `arduino/ColdChain_ESP8266_MQTT/` |
-| Qualité | **40 tests automatiques**, secrets dans `.env`, code commenté en français |
+| Qualité | **49 tests automatiques**, secrets dans `.env`, code commenté en français |
 
 ## 2. Structure du projet
 
@@ -41,7 +42,7 @@ ColdChain/
 │   ├── api.py                 API REST (Dlist, Dhtviews + état, incidents, accusé, commentaires)
 │   ├── views.py               pages : tableau de bord, journal, connexion, exports, webhook Telegram
 │   ├── admin.py               administration (configuration, comptes opérateurs, journal)
-│   ├── tests.py               40 tests automatiques
+│   ├── tests.py               49 tests automatiques
 │   ├── templates/             base, dashboard, journal, journal_detail, connexion
 │   └── management/commands/   init_coldchain, simuler_capteur, mqtt_subscriber,
 │                              verifier_capteur, telegram_webhook
@@ -157,10 +158,44 @@ retour à la normale (désactivable dans Configuration). Si le broker est arrêt
 bibliothèque **PubSubClient**, mettre le Wi-Fi et l'**IP du PC** (`MQTT_SERVER`), téléverser.
 PythonAnywhere (compte gratuit) ne peut pas héberger un broker : MQTT s'utilise sur le PC / réseau local.
 
+## 8 bis. Architecture multi-brokers et pont vers PythonAnywhere
+
+```
+                         ┌───────────── Internet ──────────────┐
+ESP8266 ──MQTT──► Mosquitto (PC, principal) ┐      broker.hivemq.com (secours, préfixe coldchain-achraf/)
+   │   (basculement automatique) ───────────┼────►       │            HiveMQ Cloud TLS (optionnel)
+   │                                        ▼            ▼                   ▼
+   │                         python manage.py mqtt_subscriber  (écoute TOUS les brokers, anti-doublon)
+   │                                        │ --relais
+   │                                        ▼ HTTPS
+   └──── LED ◄── commandes ◄──── PythonAnywhere (site en ligne : base, journal, alertes, supervision)
+```
+
+| Broker | Rôle | Configuration |
+|---|---|---|
+| Mosquitto (PC) | principal, réseau local, TP | `MQTT_HOST`, `MQTT_PORT` |
+| broker.hivemq.com | secours sur Internet, sans compte (données publiques : topics préfixés) | `MQTT_PUBLIC_*` |
+| HiveMQ Cloud | cloud privé, **TLS 8883** + identifiants | `MQTT_CLOUD_*` (après création du compte) |
+
+- **Subscriber multi-brokers** : une connexion par broker (`connect_async` : un broker en panne ne bloque pas
+  les autres), reconnexion automatique, **anti-doublon** (une mesure reçue par 2 brokers n'est enregistrée
+  qu'une fois), **latence** mesurée toutes les 15 s (ping aller-retour).
+- **LED** publiée sur **tous** les brokers (QoS 1, retenue) : la carte la reçoit quel que soit son broker.
+- **Supervision** : carte « 🛰️ Supervision des brokers MQTT » (connecté, latence, messages, activité) + `/api/brokers/`.
+- **Basculement de l'ESP** (`arduino/ColdChain_ESP8266_MQTT`) : 3 échecs → broker suivant ; retour au principal toutes les 5 min ; LWT `offline`.
+- **Pont vers PythonAnywhere** (le compte gratuit ne peut pas faire de MQTT) :
+  1. même `PONT_TOKEN` dans le `.env` du PC **et** dans celui de PythonAnywhere (puis Reload) ;
+  2. sur le PC : `python manage.py mqtt_subscriber --relais https://achraf.pythonanywhere.com`
+     (`--sans-local` pour ne pas enregistrer aussi dans la base du PC) ;
+  3. les mesures MQTT arrivent sur le site, le bouton LED du **site en ligne** pilote la carte
+     (« en attente du pont » puis « relayée par le pont »), et la supervision s'affiche en ligne.
+
+Test sans carte : `python manage.py simuler_capteur --mqtt --broker public --scenario prof`.
+
 ## 9. Tests
 
 ```powershell
-.\.venv\Scripts\python.exe manage.py test DHT                     # 40 tests automatiques
+.\.venv\Scripts\python.exe manage.py test DHT                     # 49 tests automatiques
 .\.venv\Scripts\python.exe manage.py simuler_capteur --scenario prof      # tableau du prof
 .\.venv\Scripts\python.exe manage.py simuler_capteur --scenario incident  # escalade op1 -> op3
 & C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File .\test_alertes.ps1
@@ -201,6 +236,8 @@ Puis onglet **Web** → **Reload**. Compléter le `.env` en ligne (Gmail, Telegr
 | Gmail 535 | utiliser un **mot de passe d'application** (validation en deux étapes obligatoire). |
 | Tout est « hors plage » | normal à température ambiante (~22 °C) : la plage est 2–8 °C. Pour la démo, changer la plage dans /admin → Configuration. |
 | « Capteur hors ligne » | aucune mesure depuis le délai de la configuration (augmenter à 1500 s en mode 20 min). |
+| Broker « hors ligne » dans la supervision | broker arrêté, pas d'Internet (broker public), ou identifiants HiveMQ Cloud faux ; les autres brokers continuent. |
+| LED « en attente du pont » sur le site | le pont n'est pas lancé sur le PC, ou `PONT_TOKEN` différent entre le PC et le site. |
 | `mqtt_subscriber` : broker injoignable | Mosquitto non démarré (`net start mosquitto`) ou port 1883 bloqué. |
 | LED : « broker MQTT injoignable » (503) | même cause ; sur PythonAnywhere la LED MQTT n'est pas disponible (pas de broker). |
 | Un incident n'apparaît plus dans le journal | il a été archivé : voir **Historique** (`/journal/archives/`). |

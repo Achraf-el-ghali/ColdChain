@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#3b6fd8">
 <title>{% block titre %}Cold Chain{% endblock %} – Cold Chain Monitoring</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icone.svg">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>❄️</text></svg>">
 <style>
   :root {
@@ -184,6 +186,12 @@
     document.getElementById("toasts").appendChild(t);
     setTimeout(() => { t.classList.add("sort"); setTimeout(() => t.remove(), 400); }, duree);
   };
+</script>
+<script>
+  // PWA : le tableau de bord s'installe sur le telephone comme une application
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+  }
 </script>
 {% block script %}{% endblock %}
 </body>

@@ -88,7 +88,7 @@
   .onglets button.actif { background: var(--tuile); box-shadow: var(--ombre); color: var(--bleu); font-weight: 700; }
   .onglets button:hover { transform: none; }
 
-  .stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; text-align: center; }
+  .stats { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; text-align: center; }
   .stats div { background: var(--tuile); border: 1px solid var(--bord); border-radius: 14px; padding: 12px 6px;
                transition: transform .2s; }
   .stats div:hover { transform: translateY(-2px); }
@@ -111,6 +111,21 @@
   .led-boutons .on-btn { background: linear-gradient(135deg, #2fae7a, #23946c); color: #fff; border-color: transparent; }
   .led-boutons .off-btn { background: linear-gradient(135deg, #e05a5a, #c43d3d); color: #fff; border-color: transparent; }
   code.topic { background: var(--fond); padding: 2px 7px; border-radius: 6px; font-size: .82rem; }
+  /* IA predictive */
+  .ia { display: grid; grid-template-columns: auto 1fr; gap: 18px; align-items: center; }
+  .fleche { width: 84px; height: 84px; border-radius: 22px; display: grid; place-items: center; font-size: 2.4rem;
+            background: var(--fond); transition: transform .8s cubic-bezier(.3,1.4,.4,1), background .4s, color .4s; }
+  .fleche.hausse { background: var(--orange-fond); color: var(--orange); }
+  .fleche.baisse { background: var(--bleu-fond); color: var(--bleu); }
+  .fleche.danger { background: var(--rouge-fond); color: var(--rouge); animation: alarme 1.2s infinite; }
+  .ia-titre { font-size: 1.15rem; font-weight: 800; margin-bottom: 4px; }
+  .ia-chiffres { display: flex; gap: 18px; flex-wrap: wrap; color: var(--gris); font-size: .88rem; margin-top: 6px; }
+  .ia-chiffres b { color: var(--texte); font-variant-numeric: tabular-nums; }
+  .anomalie { margin-top: 10px; padding: 8px 12px; border-radius: 10px; background: var(--orange-fond); color: var(--orange);
+              font-size: .88rem; display: none; }
+  .jumeau { margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: .85rem; color: var(--gris); }
+  .temps-reel { display: none; }
+  .temps-reel.on { display: inline-flex; }
   /* Supervision des brokers MQTT */
   .brokers { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
   .broker { background: var(--tuile); border: 1px solid var(--bord); border-radius: 14px; padding: 14px;
@@ -147,6 +162,7 @@
         <svg class="anneau" viewBox="0 0 22 22" aria-hidden="true"><circle class="fond-a" cx="11" cy="11" r="9"/><circle class="prog" id="anneau" cx="11" cy="11" r="9"/></svg>
         <span class="point vivant"></span> EN DIRECT
       </span>
+      <span id="badge-ws" class="badge b-bleu temps-reel" title="Le navigateur est abonne en MQTT sur WebSocket">⚡ temps réel MQTT</span>
       <span id="statut-capteur" class="badge b-gris">📡 Capteur…</span>
       <button id="btn-son">🔇 Son d'alarme</button>
     </div>
@@ -205,6 +221,25 @@
 </section>
 
 <section class="carte">
+  <div class="entete">
+    <h2>🔮 IA prédictive (maintenance prédictive)</h2>
+    <span class="petit">régression linéaire sur les 20 dernières mesures</span>
+  </div>
+  <div class="ia">
+    <div class="fleche" id="ia-fleche" aria-hidden="true">→</div>
+    <div>
+      <div class="ia-titre" id="ia-titre">Analyse en cours…</div>
+      <div class="petit" id="ia-texte">Il faut au moins 8 mesures pour une prévision fiable.</div>
+      <div class="ia-chiffres">
+        <span>pente <b id="ia-pente">--</b></span><span>fiabilité R² <b id="ia-r2">--</b></span>
+        <span>dans 30 min ≈ <b id="ia-30">--</b></span><span>MKT 24 h <b id="ia-mkt">--</b></span>
+      </div>
+      <div class="anomalie" id="ia-anomalie"></div>
+    </div>
+  </div>
+</section>
+
+<section class="carte">
   <h2>💡 LED de la carte (actionneur MQTT)</h2>
   <div class="led-zone">
     <div class="ampoule" id="ampoule" aria-hidden="true">💡</div>
@@ -218,6 +253,7 @@
       <button class="off-btn" data-led="OFF">LED OFF</button>
     </div>
   </div>
+  <div class="jumeau" id="jumeau"><span>🪞 Jumeau numérique :</span><span class="badge b-gris">en attente de la carte</span></div>
 </section>
 
 <section class="carte">
@@ -265,6 +301,7 @@
     <div><b id="s-max">--</b><span>temp. maxi</span></div>
     <div><b id="s-nb">--</b><span>mesures</span></div>
     <div><b id="s-inc">--</b><span>incidents</span></div>
+    <div title="Mean Kinetic Temperature : indicateur pharmaceutique, les pics de chaleur pesent plus"><b id="s-mkt">--</b><span>MKT (pharma)</span></div>
   </div>
 </section>
 {% endblock %}
@@ -484,6 +521,92 @@
     } finally { b.disabled = false; rafraichir(); }
   }));
 
+  // ---------- IA predictive ----------
+  function afficherPrevision(p, conf, s) {
+    if (!p) return;
+    const f = $("ia-fleche");
+    f.className = "fleche";
+    $("ia-mkt").textContent = fmt1(s.mkt, " °C");
+    if (p.pente_c_par_min === null) { $("ia-titre").textContent = "Pas encore assez de mesures"; return; }
+    const angle = Math.max(-60, Math.min(60, -p.pente_c_par_min * 120));
+    f.textContent = "→"; f.style.transform = `rotate(${angle}deg)`;
+    if (p.tendance === "hausse") f.classList.add("hausse"); else if (p.tendance === "baisse") f.classList.add("baisse");
+    $("ia-pente").textContent = (p.pente_c_par_min >= 0 ? "+" : "") + nombre(p.pente_c_par_min, 2) + " °C/min";
+    $("ia-r2").textContent = nombre(p.r2, 2);
+    // projection affichee seulement si elle reste physiquement plausible (plage du DHT11)
+    const p30 = p.temp_dans_30_min;
+    $("ia-30").textContent = (p30 !== null && p30 >= -20 && p30 <= 60) ? fmt1(p30, " °C") : (p.pente_c_par_min > 0 ? "> 60 °C" : "< -20 °C");
+    const limite = p.seuil_vise === "max" ? conf.temp_max : conf.temp_min;
+    const actuelle = mesuresGraphe.length ? mesuresGraphe[mesuresGraphe.length - 1].temp : null;
+    if (actuelle !== null && (actuelle < conf.temp_min || actuelle > conf.temp_max)) {
+      f.classList.add("danger");
+      $("ia-titre").textContent = "Déjà hors plage : incident en cours";
+      $("ia-texte").textContent = p.tendance === "baisse" && actuelle > conf.temp_max || p.tendance === "hausse" && actuelle < conf.temp_min
+        ? "La tendance va dans le bon sens : retour vers la plage normale."
+        : "La tendance s'éloigne encore de la plage : action immédiate.";
+    } else if (p.prevision_min !== null && p.fiable) {
+      const proche = p.prevision_min <= 15;
+      if (proche) f.classList.add("danger");
+      const delai = p.prevision_min >= 1 ? Math.round(p.prevision_min) + " min" : Math.max(1, Math.round(p.prevision_min * 60)) + " s";
+      $("ia-titre").textContent = `${limite} °C atteint dans ≈ ${delai}`;
+      $("ia-texte").textContent = proche ? "⚠️ Alerte prédictive : agir AVANT l'incident (porte, réglage du frigo)."
+                                         : "Tendance surveillée : pas de danger immédiat.";
+    } else if (p.tendance === "stable") {
+      $("ia-titre").textContent = "Température stable"; $("ia-texte").textContent = "Aucun dépassement prévu.";
+    } else {
+      $("ia-titre").textContent = p.tendance === "hausse" ? "Température en hausse" : p.tendance === "baisse" ? "Température en baisse" : "Analyse…";
+      $("ia-texte").textContent = p.fiable ? "Aucun dépassement prévu au rythme actuel." : "Tendance encore peu fiable (R² faible ou peu de mesures).";
+    }
+    const a = $("ia-anomalie");
+    a.style.display = p.anomalie ? "block" : "none";
+    a.textContent = p.anomalie ? "🧪 Anomalie détectée : " + p.anomalie_texte : "";
+  }
+
+  // ---------- Jumeau numerique ----------
+  function afficherJumeau(j) {
+    if (!j) return;
+    const statut = j.rapporte.statut === "online" ? `<span class="badge b-vert">carte en ligne (LWT)</span>`
+                 : j.rapporte.statut === "offline" ? `<span class="badge b-rouge">carte hors ligne (LWT)</span>`
+                 : `<span class="badge b-gris">statut inconnu</span>`;
+    const sync = j.synchronise ? `<span class="badge b-vert">✔ synchronisé : désiré = rapporté (${echapper(j.desire.led)})</span>`
+               : j.delta.led ? `<span class="badge b-orange">écart : désiré ${echapper(j.delta.led.desire)}, rapporté ${echapper(j.delta.led.rapporte || "?")}</span>`
+               : `<span class="badge b-gris">aucun état rapporté par la carte</span>`;
+    $("jumeau").innerHTML = `<span>🪞 Jumeau numérique :</span>${sync}${statut}` +
+      (j.rapporte.dernier_broker ? `<span class="badge b-bleu">via ${echapper(j.rapporte.dernier_broker)}</span>` : "");
+  }
+
+  // ---------- Temps reel : MQTT sur WebSocket, directement depuis le navigateur ----------
+  let wsDemarre = false;
+  function demarrerTempsReel(mqttConf) {
+    if (wsDemarre || !mqttConf || !mqttConf.websocket) return;
+    wsDemarre = true;
+    const s = document.createElement("script");
+    s.src = "https://unpkg.com/mqtt@4.3.7/dist/mqtt.min.js";
+    s.onload = () => {
+      const p = mqttConf.prefixe_public ? mqttConf.prefixe_public + "/" : "";
+      const client = window.mqtt.connect(mqttConf.websocket, { clientId: "dashboard-" + Math.random().toString(16).slice(2, 10) });
+      client.on("connect", () => {
+        $("badge-ws").classList.add("on");
+        client.subscribe([p + "coldchain/live/+", p + "sensors/+/dht11", p + "coldchain/+/mesure"]);
+      });
+      client.on("close", () => $("badge-ws").classList.remove("on"));
+      client.on("message", (topic, message) => {
+        try {
+          const d = JSON.parse(message.toString());
+          const t = d.temp ?? d.temperature;
+          if (t === undefined || t === null) return;
+          animerNombre($("temp"), Number(t), 1, " °C");
+          jauge(Number(t), Number(t) < plage[0] || Number(t) > plage[1]);
+          derniereDate = new Date();
+          const b = $("badge-ws"); b.textContent = "⚡ " + nombre(Number(t), 1) + " °C reçu en direct";
+          setTimeout(() => { b.textContent = "⚡ temps réel MQTT"; }, 2500);
+          setTimeout(rafraichir, 800);   // le serveur a enregistre : on recharge le reste
+        } catch (e) { /* message non JSON : ignore */ }
+      });
+    };
+    document.head.appendChild(s);
+  }
+
   // ---------- Supervision des brokers ----------
   function afficherBrokers(liste, mqtt) {
     const zone = $("brokers");
@@ -519,6 +642,9 @@
       delaiHorsLigne = etat.config.hors_ligne_apres_s;
       mesuresGraphe = etat.mesures;
       bandeau(etat); evenements(etat); afficherLed(etat.led, etat.mqtt); afficherBrokers(etat.brokers, etat.mqtt);
+      afficherPrevision(etat.prevision, etat.config, etat.stats_24h); afficherJumeau(etat.jumeau);
+      demarrerTempsReel(etat.mqtt);
+      $("s-mkt").textContent = fmt1(etat.stats_24h.mkt, " °C");
       if (premier || animer) animerGraphe(); else { progres = 1; dessiner(); }
 
       const m = etat.derniere;

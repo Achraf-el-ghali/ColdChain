@@ -266,6 +266,12 @@ if os.getenv("MQTT_CLOUD_HOTE"):
         "prefixe": os.getenv("MQTT_CLOUD_PREFIXE", ""),
     })
 
+# MQTT 5 : une commande LED expire apres ce delai (la carte n'applique jamais
+# une vieille commande en se reconnectant)
+MQTT_EXPIRATION_LED_S = _env_int("MQTT_EXPIRATION_LED_S", 300)
+# Temps reel dans le navigateur : MQTT sur WebSocket (broker public, sans secret)
+MQTT_WEBSOCKET_URL = os.getenv("MQTT_WEBSOCKET_URL", "wss://broker.hivemq.com:8884/mqtt")
+
 # Pont PC -> PythonAnywhere : secret partage (le meme dans les deux .env)
 PONT_TOKEN = os.getenv("PONT_TOKEN", "").strip()
 

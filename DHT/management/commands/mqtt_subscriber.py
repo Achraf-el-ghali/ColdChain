@@ -13,6 +13,8 @@ Subscriber MQTT MULTI-BROKERS (et pont vers PythonAnywhere).
            (PONT_TOKEN identique dans le .env du PC et celui de PythonAnywhere)
 
     --sans-local : ne pas enregistrer dans la base du PC (pont seulement)
+    --groupe NOM : abonnement PARTAGE MQTT 5 ($share/NOM/...) : lancer plusieurs
+                   subscribers avec le meme groupe repartit la charge entre eux
     --broker local --broker public : n'ecouter que certains brokers
 
 Topics ecoutes sur chaque broker (avec son prefixe eventuel) :
@@ -36,6 +38,7 @@ from DHT import services
 from DHT.serializers import DHT11serialize
 
 TOPIC_PING = "coldchain/ping/{nom}"
+TOPIC_STATUS = "devices/+/status"      # "online" / "offline" (LWT de la carte)
 FENETRE_DOUBLON_S = 5
 
 
@@ -87,6 +90,7 @@ class Command(BaseCommand):
                             help="ne pas enregistrer dans la base du PC")
         parser.add_argument("--broker", action="append",
                             help="n'ecouter que ce broker (local, public, cloud)")
+        parser.add_argument("--groupe", help="abonnement partage MQTT 5 ($share/<groupe>/...)")
 
     # ------------------------------------------------------------------ utilitaires
     def ecrire(self, texte, style=None):
@@ -109,17 +113,20 @@ class Command(BaseCommand):
                 services.maj_etat_broker(b, connecte=False, erreur=str(reason_code))
                 self.ecrire(f"[{b['nom']}] refus du broker : {reason_code}", self.style.ERROR)
                 return
-            topics = settings.MQTT_TOPICS_MESURES + [settings.MQTT_TOPIC_LED_ETAT,
-                                                     TOPIC_PING.format(nom=b["nom"])]
-            for t in topics:
+            # Mesures : abonnement partage si --groupe (repartition de charge MQTT 5)
+            for t in settings.MQTT_TOPICS_MESURES:
+                topic = services.topic_broker(b, t)
+                client.subscribe(f"$share/{self.groupe}/{topic}" if self.groupe else topic, qos=1)
+            for t in (settings.MQTT_TOPIC_LED_ETAT, TOPIC_STATUS, TOPIC_PING.format(nom=b["nom"])):
                 client.subscribe(services.topic_broker(b, t), qos=1)
             close_old_connections()
             services.maj_etat_broker(b, connecte=True, derniere_connexion=timezone.now(),
                                      erreur="")
             self.connectes.add(b["nom"])
             prefixe = f" (prefixe {b['prefixe']}/)" if b.get("prefixe") else ""
-            self.ecrire(f"MQTT connecté à {b['libelle']} – {b['hote']}:{b['port']}"
-                        f"{' TLS' if b.get('tls') else ''}{prefixe}", self.style.SUCCESS)
+            groupe = f" [abonnement partage $share/{self.groupe}]" if self.groupe else ""
+            self.ecrire(f"MQTT connecté à {b['libelle']} – {b['hote']}:{b['port']} (MQTT 5)"
+                        f"{' TLS' if b.get('tls') else ''}{prefixe}{groupe}", self.style.SUCCESS)
 
         def on_disconnect(client, userdata, flags, reason_code, properties):
             self.connectes.discard(b["nom"])
@@ -155,14 +162,24 @@ class Command(BaseCommand):
             return
         carte = topic.split("/")[1] if topic.count("/") >= 2 else "?"
         if mqtt.topic_matches_sub(settings.MQTT_TOPIC_LED_ETAT, topic):  # confirmation LED
-            etat = payload.decode("utf-8", "replace")
+            etat = payload.decode("utf-8", "replace").strip().upper()
             services.confirmer_etat_led(carte, etat)
+            services.maj_jumeau(carte, led_rapportee=etat[:3], led_rapportee_le=timezone.now(),
+                                dernier_broker=b["nom"])
             self.ecrire(f"[{b['nom']}] LED de {carte} : {etat} (confirme par la carte)")
             return
+        if mqtt.topic_matches_sub(TOPIC_STATUS, topic):                  # LWT : en ligne ?
+            statut = payload.decode("utf-8", "replace").strip().lower()[:10]
+            services.maj_jumeau(carte, statut=statut, statut_le=timezone.now(),
+                                dernier_broker=b["nom"])
+            self.ecrire(f"[{b['nom']}] carte {carte} : {statut}")
+            return
+        services.maj_jumeau(carte, derniere_mesure_le=timezone.now(), dernier_broker=b["nom"])
         source = self.anti_doublon.deja_vu(carte, payload, b["nom"])
         if source:
             self.ecrire(f"[{b['nom']}] [{topic}] doublon ignore (deja recu via {source})")
             return
+        self.diffuser_live(carte, payload, b["nom"])
         if not self.sans_local:
             m = enregistrer_message(topic, payload)
             etat = (f"INCIDENT compteur={m.compteur} op1={int(m.op1)} op2={int(m.op2)} "
@@ -172,6 +189,20 @@ class Command(BaseCommand):
         if self.relais:
             rep = self.relais_http("POST", "/api/post", json=convertir(payload))
             self.ecrire(f"[{b['nom']}] -> relais {self.relais} : HTTP {rep.status_code}")
+
+    def diffuser_live(self, carte, payload, broker):
+        """Temps reel : republie la mesure sur le broker public (topic coldchain/live/<carte>)
+        pour le tableau de bord qui s'y abonne en WebSocket. QoS 0, non retenu."""
+        public = next((x for x in self.brokers if x["nom"] == "public"), None)
+        if not public or "public" not in self.connectes:
+            return
+        try:
+            donnees = convertir(payload)
+            donnees.update(carte=carte, broker=broker, t=timezone.now().isoformat())
+            self.clients["public"].publish(services.topic_broker(public, f"coldchain/live/{carte}"),
+                                           json.dumps(donnees), qos=0)
+        except (ValueError, KeyError):
+            pass
 
     # ------------------------------------------------------------------ taches periodiques
     def pinger(self):
@@ -193,8 +224,10 @@ class Command(BaseCommand):
             for b in self.brokers:
                 ok = False
                 if b["nom"] in self.connectes:
-                    info = self.clients[b["nom"]].publish(services.topic_broker(b, topic),
-                                                          c["commande"], qos=1, retain=True)
+                    info = self.clients[b["nom"]].publish(
+                        services.topic_broker(b, topic), c["commande"], qos=1, retain=True,
+                        properties=services.proprietes_mqtt5("pont",
+                                                             settings.MQTT_EXPIRATION_LED_S))
                     try:
                         info.wait_for_publish(timeout=5)
                         ok = info.is_published()
@@ -219,8 +252,17 @@ class Command(BaseCommand):
                     "derniere_connexion": e.derniere_connexion.isoformat()
                     if e.derniere_connexion else None}
                    for e in EtatBroker.objects.filter(nom__in=noms)]
+        from DHT.models import EtatCarte
+
+        cartes = [{"carte": c.carte, "statut": c.statut, "led_rapportee": c.led_rapportee,
+                   "dernier_broker": c.dernier_broker,
+                   "statut_le": c.statut_le.isoformat() if c.statut_le else None,
+                   "led_rapportee_le": c.led_rapportee_le.isoformat()
+                   if c.led_rapportee_le else None}
+                  for c in EtatCarte.objects.all()]
         try:
-            self.relais_http("POST", "/api/pont/brokers/", json={"brokers": donnees})
+            self.relais_http("POST", "/api/pont/brokers/",
+                             json={"brokers": donnees, "cartes": cartes})
         except Exception as e:
             self.ecrire(f"[pont] etat des brokers non envoye : {e}", self.style.WARNING)
 
@@ -232,6 +274,7 @@ class Command(BaseCommand):
             raise CommandError("Installez paho-mqtt : pip install -r requirements.txt")
 
         self.verrou_sortie = threading.Lock()
+        self.groupe = opts.get("groupe")
         self.relais = (opts.get("relais") or "").rstrip("/")
         self.sans_local = opts["sans_local"]
         if self.relais and not settings.PONT_TOKEN:

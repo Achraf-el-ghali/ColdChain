@@ -111,6 +111,22 @@
   .led-boutons .on-btn { background: linear-gradient(135deg, #2fae7a, #23946c); color: #fff; border-color: transparent; }
   .led-boutons .off-btn { background: linear-gradient(135deg, #e05a5a, #c43d3d); color: #fff; border-color: transparent; }
   code.topic { background: var(--fond); padding: 2px 7px; border-radius: 6px; font-size: .82rem; }
+  /* Supervision des brokers MQTT */
+  .brokers { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+  .broker { background: var(--tuile); border: 1px solid var(--bord); border-radius: 14px; padding: 14px;
+            position: relative; overflow: hidden; transition: transform .2s, box-shadow .2s; }
+  .broker:hover { transform: translateY(-2px); box-shadow: var(--ombre-forte); }
+  .broker::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 4px; background: var(--rouge); }
+  .broker.ok::before { background: var(--vert); }
+  .broker .titre { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-weight: 700; }
+  .broker .hote { color: var(--gris); font-size: .8rem; font-family: Consolas, monospace; margin: 2px 0 10px; word-break: break-all; }
+  .broker .mesures { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; text-align: center; }
+  .broker .mesures b { display: block; font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+  .broker .mesures span { color: var(--gris); font-size: .72rem; }
+  .flux { height: 3px; margin-top: 10px; border-radius: 3px; background: linear-gradient(90deg, transparent, var(--vert), transparent);
+          background-size: 200% 100%; animation: flux 1.6s linear infinite; opacity: .8; }
+  .broker:not(.ok) .flux { display: none; }
+  @keyframes flux { to { background-position: -200% 0; } }
   @media (max-width: 860px) { .haut { grid-template-columns: 1fr; } }
   @media (max-width: 560px) { .tuiles { grid-template-columns: 1fr 1fr; } #tuile-conf { grid-column: span 2; }
                               .stats { grid-template-columns: repeat(3, 1fr); }
@@ -201,6 +217,17 @@
       <button class="on-btn" data-led="ON">LED ON</button>
       <button class="off-btn" data-led="OFF">LED OFF</button>
     </div>
+  </div>
+</section>
+
+<section class="carte">
+  <div class="entete">
+    <h2>🛰️ Supervision des brokers MQTT</h2>
+    <span class="petit" id="brokers-resume">architecture multi-brokers : local + Internet</span>
+  </div>
+  <div class="brokers" id="brokers">
+    <div class="broker"><div class="titre">En attente du subscriber…</div>
+      <div class="hote">python manage.py mqtt_subscriber</div></div>
   </div>
 </section>
 
@@ -432,10 +459,17 @@
     if (!led || !led.etat) return;
     amp.classList.toggle("on", led.etat === "ON" && led.envoyee);
     const quand = led.le ? fmtHeure(new Date(led.le)) : "";
+    if (led.en_attente) {
+      $("led-etat").textContent = `LED ${led.etat} : en attente du pont…`;
+      $("led-detail").textContent = `Commande du ${quand} transmise au pont MQTT du PC (python manage.py mqtt_subscriber --relais …).`;
+      return;
+    }
     $("led-etat").textContent = led.envoyee ? (led.etat === "ON" ? "LED allumée" : "LED éteinte") : "Commande non envoyée";
     $("led-detail").textContent = led.envoyee
-      ? `${led.etat} envoyé à ${quand} (${led.source})` + (led.confirmee ? " · ✔ confirmé par la carte" : " · en attente de confirmation de la carte")
-      : `Broker MQTT injoignable à ${quand} — démarrez Mosquitto (net start mosquitto).`;
+      ? `${led.etat} envoyé à ${quand} (${led.source}${led.relayee ? ", relayée par le pont" : ""})` +
+        (led.brokers ? ` · ${led.brokers}` : "") +
+        (led.confirmee ? " · ✔ confirmé par la carte" : " · en attente de confirmation de la carte")
+      : `Aucun broker joignable à ${quand} — démarrez Mosquitto (net start mosquitto).`;
   }
   document.querySelectorAll("[data-led]").forEach((b) => b.addEventListener("click", async () => {
     const cmd = b.dataset.led;
@@ -444,10 +478,36 @@
       const rep = await fetch("/api/led/", { method: "POST",
         headers: { "X-CSRFToken": csrf(), "Content-Type": "application/json" }, body: JSON.stringify({ etat: cmd }) });
       const json = await rep.json().catch(() => ({}));
-      if (rep.ok) toast(`💡 LED ${cmd} publiée sur ${json.topic}`, "vert");
+      if (rep.status === 202) toast(`🛰️ LED ${cmd} : transmise au pont MQTT du PC`, "orange");
+      else if (rep.ok) toast(`💡 LED ${cmd} publiée sur ${json.topic} (${json.brokers})`, "vert");
       else toast("⚠️ " + (json.erreur || "Erreur " + rep.status), "orange", 8000);
     } finally { b.disabled = false; rafraichir(); }
   }));
+
+  // ---------- Supervision des brokers ----------
+  function afficherBrokers(liste, mqtt) {
+    const zone = $("brokers");
+    if (!liste || !liste.length) {
+      zone.innerHTML = `<div class="broker"><div class="titre">Aucun broker supervisé</div>` +
+        `<div class="hote">${mqtt && !mqtt.actif ? "site en ligne : lancez le pont sur le PC (mqtt_subscriber --relais …)" : "lancez : python manage.py mqtt_subscriber"}</div></div>`;
+      $("brokers-resume").textContent = "";
+      return;
+    }
+    const enLigne = liste.filter((b) => b.connecte).length;
+    $("brokers-resume").textContent = `${enLigne} / ${liste.length} broker(s) connecté(s)`;
+    zone.innerHTML = liste.map((b) => {
+      const age = b.derniere_activite_il_y_a_s;
+      const act = age === null ? "—" : age < 60 ? age + " s" : Math.round(age / 60) + " min";
+      return `<div class="broker ${b.connecte ? "ok" : ""}">` +
+        `<div class="titre"><span>${echapper(b.libelle)}</span>` +
+        `<span class="badge ${b.connecte ? "b-vert" : "b-rouge"}"><span class="point ${b.connecte ? "vivant" : ""}"></span>${b.connecte ? "connecté" : "hors ligne"}</span></div>` +
+        `<div class="hote">${echapper(b.hote)}:${b.port}${b.tls ? " · 🔒 TLS" : ""}</div>` +
+        `<div class="mesures"><div><b>${b.latence_ms === null ? "--" : Math.round(b.latence_ms) + " ms"}</b><span>latence</span></div>` +
+        `<div><b>${b.nb_messages}</b><span>messages</span></div><div><b>${act}</b><span>activité</span></div></div>` +
+        (b.erreur && !b.connecte ? `<div class="petit" style="margin-top:8px">${echapper(b.erreur)}</div>` : "") +
+        `<div class="flux"></div></div>`;
+    }).join("");
+  }
 
   // ---------- Rafraichissement ----------
   async function rafraichir(animer = false) {
@@ -458,7 +518,7 @@
       plage = [etat.config.temp_min, etat.config.temp_max];
       delaiHorsLigne = etat.config.hors_ligne_apres_s;
       mesuresGraphe = etat.mesures;
-      bandeau(etat); evenements(etat); afficherLed(etat.led, etat.mqtt);
+      bandeau(etat); evenements(etat); afficherLed(etat.led, etat.mqtt); afficherBrokers(etat.brokers, etat.mqtt);
       if (premier || animer) animerGraphe(); else { progres = 1; dessiner(); }
 
       const m = etat.derniere;

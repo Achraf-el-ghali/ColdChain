@@ -247,6 +247,9 @@ def notifier(evenements: List[Evenement], base_url: str = "") -> None:
     base_url = settings.SITE_URL or base_url.rstrip("/")
     conf = Configuration.get()
     for ev in evenements:
+        # LED de la carte = alarme locale (MQTT), comme l'actionneur du TP
+        if conf.led_alarme_auto and ev.type in ("ouverture", "fermeture"):
+            publier_led("ON" if ev.type == "ouverture" else "OFF", source="auto")
         if ev.type == "escalade":
             envoyer(message_alerte(ev, conf, base_url), destinataires_niveau(ev.niveau),
                     "alerte", ev.incident, ev.niveau,
@@ -408,3 +411,106 @@ def statistiques(heures: int = 24, maintenant=None) -> dict:
         "conformite_pct": round(100 * (nb - agg["hors_plage"]) / nb, 1) if nb else None,
         "nb_incidents": Incident.objects.filter(debut__gte=depuis).count(),
     }
+
+
+# ---------------------------------------------------------------------------
+# 7) LED de la carte (actionneur) par MQTT - TP "Communication MQTT"
+#    topic devices/<carte>/cmd/led, message "ON" ou "OFF"
+# ---------------------------------------------------------------------------
+class MqttIndisponible(Exception):
+    pass
+
+
+def mqtt_publier(topic: str, message: str) -> None:
+    """Publie un message sur le broker Mosquitto (QoS 1, retenu : la carte
+    recoit le dernier etat meme si elle se reconnecte apres)."""
+    try:
+        import paho.mqtt.publish as publish
+    except ImportError as e:
+        raise MqttIndisponible("paho-mqtt n'est pas installe (pip install -r requirements.txt)") \
+            from e
+    auth = ({"username": settings.MQTT_USERNAME, "password": settings.MQTT_PASSWORD}
+            if settings.MQTT_USERNAME else None)
+    try:
+        publish.single(topic, payload=message, qos=1, retain=True,
+                       hostname=settings.MQTT_HOST, port=settings.MQTT_PORT, auth=auth,
+                       keepalive=10)
+    except OSError as e:
+        raise MqttIndisponible(f"broker MQTT injoignable ({settings.MQTT_HOST}:"
+                               f"{settings.MQTT_PORT}) : {e}") from e
+
+
+def publier_led(commande: str, source: str = "dashboard", user=None,
+                carte: Optional[str] = None):
+    """Allume ("ON") ou eteint ("OFF") la LED de l'ESP8266 et garde une trace.
+
+    Leve ValueError si la commande est invalide ; une panne du broker est
+    enregistree dans la commande (envoyee=False) et n'interrompt rien.
+    """
+    from .models import CommandeLed
+
+    commande = (commande or "").strip().upper()
+    if commande not in ("ON", "OFF"):
+        raise ValueError("La commande doit etre ON ou OFF.")
+    carte = carte or settings.MQTT_CARTE
+    cmd = CommandeLed(carte=carte, commande=commande, source=source,
+                      utilisateur=user if getattr(user, "is_authenticated", False) else None)
+    try:
+        mqtt_publier(settings.MQTT_TOPIC_LED_FMT.format(carte=carte), commande)
+        cmd.envoyee = True
+        log.info("LED %s publiee pour %s (%s)", commande, carte, source)
+    except MqttIndisponible as e:
+        cmd.erreur = str(e)
+        log.warning("LED %s non envoyee : %s", commande, e)
+    cmd.save()
+    return cmd
+
+
+def confirmer_etat_led(carte: str, etat: str) -> None:
+    """La carte renvoie son etat reel (topic devices/<carte>/state/led)."""
+    from .models import CommandeLed
+
+    etat = (etat or "").strip().upper()
+    cmd = (CommandeLed.objects.filter(carte=carte, commande=etat, envoyee=True,
+                                      confirmee_le__isnull=True).first())
+    if cmd:
+        cmd.confirmee_le = timezone.now()
+        cmd.save(update_fields=["confirmee_le"])
+
+
+def etat_led(carte: Optional[str] = None) -> dict:
+    from .models import CommandeLed
+
+    carte = carte or settings.MQTT_CARTE
+    derniere = CommandeLed.objects.filter(carte=carte).first()
+    if derniere is None:
+        return {"carte": carte, "etat": None, "le": None, "envoyee": None, "confirmee": None,
+                "erreur": ""}
+    return {"carte": carte, "etat": derniere.commande, "le": derniere.cree_le,
+            "envoyee": derniere.envoyee, "confirmee": derniere.confirmee_le is not None,
+            "source": derniere.get_source_display(), "erreur": derniere.erreur}
+
+
+# ---------------------------------------------------------------------------
+# 8) Archivage des incidents (etape 4)
+# ---------------------------------------------------------------------------
+def archiver(incident: Incident, user) -> Incident:
+    """Range un incident TERMINE dans l'historique (les incidents en cours restent visibles)."""
+    if incident.est_ouvert:
+        raise ValueError("Un incident en cours ne peut pas etre archive.")
+    if incident.archive:
+        raise ValueError("Cet incident est deja archive.")
+    incident.archive = True
+    incident.archive_le = timezone.now()
+    incident.archive_par = user
+    incident.save(update_fields=["archive", "archive_le", "archive_par"])
+    log.info("Incident n°%s archive par %s", incident.pk, user)
+    return incident
+
+
+def desarchiver(incident: Incident) -> Incident:
+    incident.archive = False
+    incident.archive_le = None
+    incident.archive_par = None
+    incident.save(update_fields=["archive", "archive_le", "archive_par"])
+    return incident

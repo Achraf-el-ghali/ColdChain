@@ -6,8 +6,11 @@ from . import api, views
 urlpatterns = [
     # --- Pages ---
     path("", views.dashboard, name='dashboard'),                       # tableau de bord
+    path("api/dashboard/", views.dashboard, name='dashboard_tp'),      # adresse du TP MQTT
+    path("journal/archives/", views.archives, name='archives'),        # historique (etape 4)
     path("journal/", views.journal, name='journal'),                   # journal des incidents
     path("journal/<int:pk>/", views.journal_detail, name='journal_detail'),
+    path("journal/archiver-termines/", views.archiver_termines, name='archiver_termines'),
     path("connexion/", auth_views.LoginView.as_view(template_name="connexion.html"),
          name='connexion'),
     path("deconnexion/", auth_views.LogoutView.as_view(), name='deconnexion'),
@@ -28,4 +31,11 @@ urlpatterns = [
     path("api/incidents/<int:pk>/accuser/", api.incident_accuser, name='api_accuser'),
     path("api/incidents/<int:pk>/commentaires/", api.incident_commenter,
          name='api_commenter'),
+    path("api/incidents/<int:pk>/archiver/", api.incident_archiver, name='api_archiver'),
+
+    # --- LED de la carte par MQTT (memes adresses que le TP MQTT) ---
+    path("api/led/", api.led, name='api_led'),                 # POST {"etat": "ON"} ou GET ?cmd=ON
+    path("api/led/on/", api.led_on, name='api_led_on'),
+    path("api/led/off/", api.led_off, name='api_led_off'),
+    path("api/led/etat/", api.led_etat, name='api_led_etat'),
 ]

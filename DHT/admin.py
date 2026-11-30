@@ -10,7 +10,10 @@ from django.contrib.auth.admin import UserAdmin
 from django.shortcuts import redirect
 from django.urls import reverse
 
-from .models import Commentaire, Configuration, Dht11, Incident, Notification, Operateur
+from django.utils import timezone
+
+from .models import (CommandeLed, Commentaire, Configuration, Dht11, Incident,
+                     Notification, Operateur)
 
 admin.site.site_header = "Cold Chain – Administration"
 admin.site.site_title = "Cold Chain"
@@ -35,7 +38,8 @@ class ConfigurationAdmin(admin.ModelAdmin):
         ("Plage normale (2 <= T <= 8 -> normal)", {"fields": ("temp_min", "temp_max")}),
         ("Escalade : valeur du compteur qui previent chaque operateur",
          {"fields": ("seuil_op1", "seuil_op2", "seuil_op3", "escalade_stop_si_accuse")}),
-        ("Surveillance", {"fields": ("hors_ligne_apres_s", "notifications_actives")}),
+        ("Surveillance", {"fields": ("hors_ligne_apres_s", "notifications_actives",
+                                     "led_alarme_auto")}),
     )
 
     def changelist_view(self, request, extra_context=None):
@@ -111,13 +115,21 @@ class NotificationInline(admin.TabularInline):
 @admin.register(Incident)
 class IncidentAdmin(admin.ModelAdmin):
     list_display = ("id", "debut", "fin", "duree", "niveau", "nb_mesures", "temp_min_obs",
-                    "temp_max_obs", "accuse_par", "accuse_le")
-    list_filter = ("niveau", ("fin", admin.EmptyFieldListFilter),
+                    "temp_max_obs", "accuse_par", "accuse_le", "archive")
+    list_filter = ("archive", "niveau", ("fin", admin.EmptyFieldListFilter),
                    ("accuse_le", admin.EmptyFieldListFilter))
+    actions = ("archiver_selection",)
     date_hierarchy = "debut"
     readonly_fields = ("debut", "fin", "nb_mesures", "compteur_max", "niveau",
-                       "temp_min_obs", "temp_max_obs", "accuse_par", "accuse_le")
+                       "temp_min_obs", "temp_max_obs", "accuse_par", "accuse_le",
+                       "archive_le", "archive_par")
     inlines = (CommentaireInline, NotificationInline)
+
+    @admin.action(description="Archiver les incidents termines selectionnes")
+    def archiver_selection(self, request, queryset):
+        n = queryset.filter(fin__isnull=False, archive=False).update(
+            archive=True, archive_le=timezone.now(), archive_par=request.user)
+        self.message_user(request, f"{n} incident(s) archive(s) (les incidents en cours sont ignores).")
 
     @admin.display(description="duree")
     def duree(self, obj):
@@ -129,6 +141,17 @@ class NotificationAdmin(admin.ModelAdmin):
     list_display = ("cree_le", "type", "canal", "niveau", "destinataire", "succes")
     list_filter = ("type", "canal", "succes", "niveau")
     readonly_fields = [f.name for f in Notification._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+
+@admin.register(CommandeLed)
+class CommandeLedAdmin(admin.ModelAdmin):
+    list_display = ("cree_le", "carte", "commande", "source", "utilisateur", "envoyee",
+                    "confirmee_le")
+    list_filter = ("commande", "source", "envoyee")
+    readonly_fields = [f.name for f in CommandeLed._meta.fields]
 
     def has_add_permission(self, request):
         return False

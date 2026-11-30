@@ -16,7 +16,8 @@ from django.utils import timezone
 
 from . import services
 from .management.commands.mqtt_subscriber import convertir, enregistrer_message
-from .models import Commentaire, Configuration, Dht11, Incident, Notification, Operateur
+from .models import (CommandeLed, Commentaire, Configuration, Dht11, Incident,
+                     Notification, Operateur)
 
 User = get_user_model()
 
@@ -30,6 +31,9 @@ class BaseColdChain(TestCase):
         patcher = mock.patch("DHT.services.envoyer_telegram")
         self.telegram = patcher.start()
         self.addCleanup(patcher.stop)
+        patcher_mqtt = mock.patch("DHT.services.mqtt_publier")   # pas de vrai broker
+        self.mqtt = patcher_mqtt.start()
+        self.addCleanup(patcher_mqtt.stop)
         self.conf = Configuration.get()   # plage 2 - 8, seuils 1 / 3 / 5
 
     def poster(self, temp, hum=50.0, url="/api/post"):
@@ -304,3 +308,82 @@ class MqttTests(BaseColdChain):
         self.assertEqual(m.compteur, 1)
         with self.assertRaises(ValueError):
             enregistrer_message("coldchain/x/mesure", b'{"temp": "chaud"}')
+
+
+class LedMqttTests(BaseColdChain):
+    def test_bouton_led_publie_sur_le_topic_du_tp(self):
+        rep = self.client.post("/api/led/", {"etat": "ON"}, content_type="application/json")
+        self.assertEqual(rep.status_code, 200)
+        self.mqtt.assert_called_once_with("devices/esp8266-001/cmd/led", "ON")
+        self.assertTrue(CommandeLed.objects.get().envoyee)
+
+    def test_routes_du_tp_mqtt(self):
+        self.assertEqual(self.client.get("/api/led/?cmd=OFF").json()["cmd"], "OFF")
+        self.assertEqual(self.client.get("/api/led/on/").json()["cmd"], "ON")
+        self.assertEqual(self.client.get("/api/led/off/").json()["status"], "ok")
+        self.assertEqual(self.client.get("/api/led/?cmd=BLEU").status_code, 400)
+        self.assertEqual(self.client.get("/api/dashboard/").status_code, 200)
+
+    def test_broker_injoignable(self):
+        self.mqtt.side_effect = services.MqttIndisponible("broker injoignable")
+        rep = self.client.post("/api/led/", {"etat": "ON"}, content_type="application/json")
+        self.assertEqual(rep.status_code, 503)
+        self.assertIn("Mosquitto", rep.json()["erreur"])
+        self.assertFalse(CommandeLed.objects.get().envoyee)
+
+    @override_settings(LED_CONNEXION_REQUISE=True)
+    def test_connexion_requise(self):
+        self.assertEqual(self.client.get("/api/led/on/").status_code, 403)
+        self.mqtt.assert_not_called()
+
+    def test_led_automatique_pendant_un_incident(self):
+        for t in (5, 11, 11, 5):
+            self.poster(t)
+        commandes = list(CommandeLed.objects.order_by("cree_le")
+                         .values_list("commande", "source"))
+        self.assertEqual(commandes, [("ON", "auto"), ("OFF", "auto")])
+
+    def test_led_automatique_desactivable(self):
+        self.conf.led_alarme_auto = False
+        self.conf.save()
+        self.poster(11)
+        self.mqtt.assert_not_called()
+
+    def test_confirmation_par_la_carte(self):
+        self.client.get("/api/led/on/")
+        services.confirmer_etat_led("esp8266-001", "on")
+        self.assertTrue(self.client.get("/api/led/etat/").json()["confirmee"])
+
+
+class ArchivageTests(BaseColdChain):
+    def setUp(self):
+        super().setUp()
+        self.op1 = self.operateur("op1", 1)
+        self.client.force_login(self.op1)
+        self.poster(11)
+        self.inc = Incident.objects.get()
+
+    def test_incident_en_cours_non_archivable(self):
+        rep = self.client.post(f"/api/incidents/{self.inc.pk}/archiver/")
+        self.assertEqual(rep.status_code, 409)
+
+    def test_archiver_puis_historique(self):
+        self.poster(5)                                         # l'incident se termine
+        url = f"/journal/{self.inc.pk}/"
+        self.assertRedirects(self.client.post(url, {"action": "archiver"}), url)
+        self.inc.refresh_from_db()
+        self.assertTrue(self.inc.archive)
+        self.assertEqual(self.inc.archive_par, self.op1)
+        self.assertNotContains(self.client.get("/journal/"), f"/journal/{self.inc.pk}/")
+        self.assertContains(self.client.get("/journal/archives/"), f"/journal/{self.inc.pk}/")
+        self.assertContains(self.client.get(url), "Incident archivé")     # chronologie
+        self.client.post(url, {"action": "desarchiver"})
+        self.inc.refresh_from_db()
+        self.assertFalse(self.inc.archive)
+
+    def test_archiver_tous_les_termines(self):
+        self.poster(5)
+        self.poster(12)                                        # 2e incident, en cours
+        self.assertRedirects(self.client.post("/journal/archiver-termines/"), "/journal/")
+        self.assertEqual(list(Incident.objects.filter(archive=True)
+                              .values_list("pk", flat=True)), [self.inc.pk])

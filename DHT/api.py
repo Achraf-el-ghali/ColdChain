@@ -14,6 +14,7 @@ Ajouts :
     POST /api/incidents/<id>/accuser/       accuse de reception (connecte)
     POST /api/incidents/<id>/commentaires/  commentaire {"texte": "..."} (connecte)
 """
+from django.conf import settings
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import generics, status
@@ -108,6 +109,10 @@ def etat(request):
         "incident": _incident_resume(ouvert),
         "dernier_incident_clos": _incident_resume(dernier_clos),
         "stats_24h": services.statistiques(24),
+        "led": services.etat_led(),
+        "mqtt": {"broker": f"{settings.MQTT_HOST}:{settings.MQTT_PORT}",
+                 "topic_led": settings.MQTT_TOPIC_LED_FMT.format(carte=settings.MQTT_CARTE),
+                 "connexion_requise": settings.LED_CONNEXION_REQUISE},
         "utilisateur": {
             "connecte": user.is_authenticated,
             "nom": (user.get_full_name() or user.get_username()) if user.is_authenticated
@@ -133,6 +138,7 @@ def stats(request):
 def incidents(request):
     qs = Incident.objects.select_related("accuse_par")
     statut = request.GET.get("statut")
+    qs = qs.filter(archive=(statut == "archives"))
     if statut == "ouverts":
         qs = qs.filter(fin__isnull=True)
     elif statut == "clos":
@@ -182,3 +188,65 @@ def incident_commenter(request, pk):
     except ValueError as e:
         return Response({"erreur": str(e)}, status=status.HTTP_400_BAD_REQUEST)
     return Response(CommentaireSerializer(com).data, status=status.HTTP_201_CREATED)
+
+
+# ---------------------------------------------------------------------------
+# LED de la carte par MQTT (TP "Communication MQTT avec Django et ESP8266")
+#   POST /api/led/            {"etat": "ON"}  (bouton du tableau de bord)
+#   GET  /api/led/?cmd=ON     comme le projet du TP
+#   GET  /api/led/on/  et  /api/led/off/
+#   GET  /api/led/etat/       derniere commande et confirmation de la carte
+# ---------------------------------------------------------------------------
+def _commande_led(request, commande, source):
+    if settings.LED_CONNEXION_REQUISE and not services.peut_agir(request.user):
+        return Response({"status": "error", "erreur": "Connexion requise pour commander la LED."},
+                        status=status.HTTP_403_FORBIDDEN)
+    try:
+        cmd = services.publier_led(commande, source=source, user=request.user)
+    except ValueError as e:
+        return Response({"status": "error", "erreur": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+    if not cmd.envoyee:
+        return Response({"status": "error", "cmd": cmd.commande,
+                         "erreur": f"{cmd.erreur}. Mosquitto est-il demarre ?"},
+                        status=status.HTTP_503_SERVICE_UNAVAILABLE)
+    return Response({"status": "ok", "cmd": cmd.commande, "carte": cmd.carte,
+                     "topic": settings.MQTT_TOPIC_LED_FMT.format(carte=cmd.carte)})
+
+
+@api_view(['GET', 'POST'])
+def led(request):
+    if request.method == "POST":
+        commande = request.data.get("etat") or request.data.get("cmd") or request.data.get("state")
+        return _commande_led(request, commande, "dashboard")
+    return _commande_led(request, request.GET.get("cmd"), "api")
+
+
+@api_view(['GET'])
+def led_on(request):
+    return _commande_led(request, "ON", "api")
+
+
+@api_view(['GET'])
+def led_off(request):
+    return _commande_led(request, "OFF", "api")
+
+
+@api_view(['GET'])
+def led_etat(request):
+    return Response(services.etat_led())
+
+
+# ---------------------------------------------------------------------------
+# Archivage des incidents (etape 4)
+# ---------------------------------------------------------------------------
+@api_view(['POST'])
+def incident_archiver(request, pk):
+    refus = _refus_si_non_autorise(request)
+    if refus:
+        return refus
+    inc = get_object_or_404(Incident, pk=pk)
+    try:
+        services.archiver(inc, request.user)
+    except ValueError as e:
+        return Response({"erreur": str(e)}, status=status.HTTP_409_CONFLICT)
+    return Response(IncidentSerializer(inc).data)

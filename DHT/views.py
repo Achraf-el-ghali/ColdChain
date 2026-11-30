@@ -40,8 +40,9 @@ def dashboard(request):
 # ---------------------------------------------------------------------------
 # Journal des incidents
 # ---------------------------------------------------------------------------
-def journal(request):
-    qs = Incident.objects.select_related("accuse_par").prefetch_related("commentaires")
+def journal(request, archives=False):
+    qs = (Incident.objects.select_related("accuse_par", "archive_par")
+          .prefetch_related("commentaires").filter(archive=archives))
     filtre = request.GET.get("statut", "")
     if filtre == "ouverts":
         qs = qs.filter(fin__isnull=True)
@@ -53,10 +54,32 @@ def journal(request):
     return render(request, "journal.html", {
         "page": page,
         "filtre": filtre,
+        "archives": archives,
+        "nb_archives": Incident.objects.filter(archive=True).count(),
+        "nb_a_archiver": Incident.objects.filter(archive=False, fin__isnull=False).count(),
         "conf": Configuration.get(),
         "peut_agir": services.peut_agir(request.user),
         "stats": services.statistiques(24 * 7),
     })
+
+
+def archives(request):
+    """Historique : incidents termines et archives (etape 4)."""
+    return journal(request, archives=True)
+
+
+@login_required
+@require_POST
+def archiver_termines(request):
+    """Archive d'un coup tous les incidents termines (bouton du journal)."""
+    if not services.peut_agir(request.user):
+        return HttpResponseForbidden("Reserve aux operateurs et a l'administrateur.")
+    n = 0
+    for inc in Incident.objects.filter(archive=False, fin__isnull=False):
+        services.archiver(inc, request.user)
+        n += 1
+    messages.success(request, f"{n} incident(s) termine(s) archive(s).")
+    return redirect("journal")
 
 
 def _chronologie(inc, commentaires, notifications):
@@ -81,6 +104,9 @@ def _chronologie(inc, commentaires, notifications):
     if inc.fin:
         evts.append((inc.fin, "✅", "vert", "Retour à la normale",
                      f"Durée totale : {inc.duree_lisible}"))
+    if inc.archive_le:
+        evts.append((inc.archive_le, "🗄️", "bleu", "Incident archivé",
+                     f"Rangé dans l'historique par {nom(inc.archive_par)}"))
     evts.sort(key=lambda e: e[0])
     return [{"quand": q, "icone": i, "couleur": c, "titre": t, "texte": x}
             for q, i, c, t, x in evts]
@@ -103,6 +129,17 @@ def journal_detail(request, pk):
             except services.DejaAccuse:
                 messages.warning(request, "Cet incident a deja ete pris en charge "
                                           "(un seul accuse de reception par incident).")
+        elif action in ("archiver", "desarchiver"):
+            try:
+                if action == "archiver":
+                    services.archiver(inc, request.user)
+                    messages.success(request, "Incident archive : il est maintenant dans "
+                                              "l'historique.")
+                else:
+                    services.desarchiver(inc)
+                    messages.success(request, "Incident sorti des archives.")
+            except ValueError as e:
+                messages.warning(request, str(e))
         elif action == "commenter":
             try:
                 services.ajouter_commentaire(inc, request.user, request.POST.get("texte"))

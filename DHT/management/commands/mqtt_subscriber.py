@@ -58,11 +58,11 @@ class Command(BaseCommand):
             if reason_code.is_failure:
                 self.stderr.write(f"Erreur MQTT : {reason_code}")
                 return
-            for topic in settings.MQTT_TOPICS_MESURES:
+            for topic in settings.MQTT_TOPICS_MESURES + [settings.MQTT_TOPIC_LED_ETAT]:
                 client.subscribe(topic, qos=1)
             self.stdout.write(self.style.SUCCESS(
                 f"MQTT connecté à {opts['host']}:{opts['port']} – topics : "
-                f"{', '.join(settings.MQTT_TOPICS_MESURES)}"))
+                f"{', '.join(settings.MQTT_TOPICS_MESURES)} (+ etat LED)"))
 
         def on_disconnect(client, userdata, flags, reason_code, properties):
             if reason_code != 0:
@@ -70,6 +70,12 @@ class Command(BaseCommand):
 
         def on_message(client, userdata, msg):
             close_old_connections()   # connexion a la base propre pour chaque message
+            if mqtt.topic_matches_sub(settings.MQTT_TOPIC_LED_ETAT, msg.topic):
+                carte = msg.topic.split("/")[1]
+                etat = msg.payload.decode("utf-8", "replace")
+                services.confirmer_etat_led(carte, etat)
+                self.stdout.write(f"[{msg.topic}] LED de {carte} : {etat} (confirme par la carte)")
+                return
             try:
                 m = enregistrer_message(msg.topic, msg.payload)
                 etat = (f"INCIDENT compteur={m.compteur} op1={int(m.op1)} op2={int(m.op2)} "

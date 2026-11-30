@@ -152,7 +152,8 @@
     <a class="logo" href="/"><span class="flocon">❄️</span> Cold Chain</a>
     <nav>
       <a href="/" class="{% if request.path == '/' %}actif{% endif %}">📊 Tableau de bord</a>
-      <a href="/journal/" class="{% if '/journal/' in request.path %}actif{% endif %}">📋 Journal des incidents</a>
+      <a href="/journal/" class="{% if '/journal/' in request.path and 'archives' not in request.path %}actif{% endif %}">📋 Journal des incidents</a>
+      <a href="/journal/archives/" class="{% if 'archives' in request.path %}actif{% endif %}">🗄️ Historique</a>
       <a href="/api/get">🔌 API</a>
       {% if user.is_staff %}<a href="/admin/">⚙️ Administration</a>{% endif %}
     </nav>

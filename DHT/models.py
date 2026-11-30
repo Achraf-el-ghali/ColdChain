@@ -62,6 +62,9 @@ class Configuration(models.Model):
                                                 default=True)
     escalade_stop_si_accuse = models.BooleanField(
         "arreter l'escalade des que l'incident est pris en charge", default=True)
+    led_alarme_auto = models.BooleanField(
+        "allumer la LED de la carte (MQTT) pendant un incident", default=True,
+        help_text="publie ON au debut de l'incident et OFF au retour a la normale")
     hors_ligne_signale_le = models.DateTimeField(null=True, blank=True, editable=False)
     modifie_le = models.DateTimeField(auto_now=True)
 
@@ -170,6 +173,12 @@ class Incident(models.Model):
                                    on_delete=models.SET_NULL, related_name="incidents_accuses",
                                    verbose_name="accuse de reception par")
     accuse_le = models.DateTimeField("accuse de reception le", null=True, blank=True)
+    # Archivage (etape 4) : un incident termine peut etre range dans l'historique
+    archive = models.BooleanField("archive", default=False)
+    archive_le = models.DateTimeField("archive le", null=True, blank=True)
+    archive_par = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+                                    on_delete=models.SET_NULL, related_name="incidents_archives",
+                                    verbose_name="archive par")
 
     class Meta:
         ordering = ["-debut"]
@@ -248,3 +257,29 @@ class Notification(models.Model):
 
     def __str__(self):
         return f"{self.get_type_display()} – {self.get_canal_display()} – {self.destinataire}"
+
+
+class CommandeLed(models.Model):
+    """Commande ON / OFF envoyee a la LED de l'ESP8266 par MQTT
+    (topic devices/<carte>/cmd/led, comme dans le TP MQTT)."""
+
+    SOURCES = [("dashboard", "Tableau de bord"), ("api", "API"),
+               ("auto", "Automatique (incident)")]
+
+    carte = models.CharField(max_length=64, default="esp8266-001")
+    commande = models.CharField(max_length=3, choices=[("ON", "ON"), ("OFF", "OFF")])
+    source = models.CharField(max_length=10, choices=SOURCES, default="dashboard")
+    utilisateur = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+                                    on_delete=models.SET_NULL)
+    envoyee = models.BooleanField("publiee sur le broker", default=False)
+    erreur = models.TextField(blank=True)
+    confirmee_le = models.DateTimeField("etat confirme par la carte le", null=True, blank=True)
+    cree_le = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-cree_le"]
+        verbose_name = "commande LED"
+        verbose_name_plural = "commandes LED"
+
+    def __str__(self):
+        return f"LED {self.commande} -> {self.carte} ({self.get_source_display()})"

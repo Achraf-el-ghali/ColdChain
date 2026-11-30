@@ -30,13 +30,24 @@
 {% endblock %}
 
 {% block contenu %}
-<p><a href="/journal/">← Journal des incidents</a></p>
+<p>{% if inc.archive %}<a href="/journal/archives/">← Historique</a>{% else %}<a href="/journal/">← Journal des incidents</a>{% endif %}</p>
 
 <section class="carte">
   <h1>Incident n°{{ inc.pk }}
     {% if inc.est_ouvert %}<span class="badge b-rouge">en cours</span>{% else %}<span class="badge b-vert">terminé</span>{% endif %}
     {% if inc.niveau >= 3 %}<span class="badge b-rouge">critique</span>{% elif inc.niveau == 2 %}<span class="badge b-rouge">sévère</span>{% elif inc.niveau == 1 %}<span class="badge b-orange">alerte</span>{% endif %}
+    {% if inc.archive %}<span class="badge b-bleu">🗄️ archivé</span>{% endif %}
   </h1>
+  {% if peut_agir and not inc.est_ouvert %}
+  <form method="post" style="margin: 0 0 10px">{% csrf_token %}
+    {% if inc.archive %}
+      <input type="hidden" name="action" value="desarchiver"><button type="submit">↩️ Sortir des archives</button>
+      <span class="petit">Archivé le {{ inc.archive_le|date:"d/m/Y H:i" }} par {{ inc.archive_par.get_full_name|default:inc.archive_par.username }}</span>
+    {% else %}
+      <input type="hidden" name="action" value="archiver"><button type="submit">🗄️ Archiver cet incident</button>
+    {% endif %}
+  </form>
+  {% endif %}
   <p class="sous-titre">Température hors de la plage normale {{ conf.temp_min|floatformat:"-1" }} – {{ conf.temp_max|floatformat:"-1" }} °C.</p>
   <div class="grille">
     <div><span>Début</span><b>{{ inc.debut|date:"d/m/Y H:i:s" }}</b></div>

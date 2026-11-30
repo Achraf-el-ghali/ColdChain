@@ -216,6 +216,14 @@ MQTT_USERNAME = os.getenv("MQTT_USERNAME") or None
 MQTT_PASSWORD = os.getenv("MQTT_PASSWORD") or None
 # Topics ecoutes : celui du projet + celui du TP MQTT du professeur
 MQTT_TOPICS_MESURES = ["coldchain/+/mesure", "sensors/+/dht11"]
+# Commande de la LED (actionneur), identique au TP : messages "ON" / "OFF"
+MQTT_CARTE = os.getenv("MQTT_CARTE", "esp8266-001")
+MQTT_TOPIC_LED_FMT = "devices/{carte}/cmd/led"
+# Etat reel de la LED renvoye par la carte (confirmation)
+MQTT_TOPIC_LED_ETAT = "devices/+/state/led"
+# True = il faut etre connecte (operateur / admin) pour allumer ou eteindre la LED
+LED_CONNEXION_REQUISE = (os.getenv("LED_CONNEXION_REQUISE", "False").lower()
+                         in ("1", "true", "oui", "yes"))
 
 # Comptes : page de connexion du site (operateurs) et redirections
 LOGIN_URL = "/connexion/"

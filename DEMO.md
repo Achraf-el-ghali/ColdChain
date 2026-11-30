@@ -1,116 +1,101 @@
-# Démonstration Cold Chain — 5 minutes
+# Démonstration Cold Chain — 8 minutes
 
-**Avant le professeur** : serveur lancé (`.\.venv\Scripts\python.exe manage.py runserver 0.0.0.0:8000`),
-ESP branché, `.env` rempli, `ALERT_COOLDOWN_SECONDS=0` (serveur redémarré), Gmail ouvert,
-Telegram ouvert sur le bot, navigateur ouvert. Préparer un deuxième terminal PyCharm.
+**Avant le professeur** : serveur lancé (local `runserver 0.0.0.0:8000` ou site en ligne
+https://achraf.pythonanywhere.com/), un compte opérateur prêt (`/admin` → Utilisateurs → fiche Opérateur,
+avec son chat_id Telegram), Telegram ouvert sur le téléphone, navigateur sur le tableau de bord avec le
+**son activé**. Sans carte : préparer `python manage.py simuler_capteur --scenario incident` dans un terminal.
 
 ---
 
-## 1. Le code Django — PyCharm (1 min 30)
+## 1. Le problème et l'architecture (1 min)
+
+Je dis : « Dans la chaîne du froid (vaccins, médicaments, aliments), un produit doit rester entre **2 et 8 °C**.
+L'ESP8266 mesure la température avec le DHT11 et l'envoie à une **API REST Django** (HTTP, ou MQTT via
+Mosquitto). Le serveur applique la règle, tient un **journal d'incidents** et prévient **3 opérateurs par escalade**. »
+
+```
+DHT11 → ESP8266 ──HTTP POST /api/add/──► Django REST ──► base ──► tableau de bord / journal
+                 └─MQTT coldchain/…/mesure─► Mosquitto ─► mqtt_subscriber ─┘   └─► Telegram + Gmail (op1, op2, op3)
+```
+
+## 2. Le code (1 min 30, PyCharm)
 
 | Je montre | Je dis |
 |---|---|
-| `DHT/models.py` | « Le modèle `Dht11` a trois champs : `temp`, `hum`, et `dt`, la date ajoutée automatiquement par Django. C'est la table de la base SQLite. » |
-| `DHT/serializers.py` | « Le serializer transforme un objet Python en JSON et inversement, et il vérifie que les données reçues sont valides. » |
-| `DHT/api.py` → `Dlist` | « `Dlist` répond aux GET : il renvoie toutes les mesures en JSON. » |
-| `DHT/api.py` → `Dhtviews` + `perform_create` | « `Dhtviews` reçoit les POST de l'ESP. J'ai ajouté `perform_create` : il enregistre la mesure, puis si `temp` est **strictement** supérieure à 25 °C, il envoie un e-mail avec `send_mail` et un message Telegram avec `telebot`. Chaque envoi est dans son propre `try/except` : si Gmail tombe, Telegram part quand même, et l'ESP reçoit toujours 201. Il y a aussi un anti-spam : une alerte par minute au maximum, grâce au cache Django. » |
-| `DHT/urls.py` | « Deux routes : `api/get` et `api/post`. » |
-| `.env.example` + `settings.py` | « Les mots de passe ne sont pas dans le code : ils sont dans `.env`, lu par python-dotenv, et `.env` est dans le `.gitignore`. » |
+| `DHT/models.py` → `Dht11` | « Le modèle du TP (`temp`, `hum`, `dt`) plus vos variables : `incident`, `compteur`, `op1`, `op2`, `op3`. » |
+| `DHT/services.py` → `evaluer_mesure` | « L'algorithme du tableau : `si 2 <= T <= 8 incident = 0 sinon 1` ; `if (incident) compteur++ else compteur = 0`. Le compteur déclenche op1, op2, op3. » |
+| `DHT/api.py` → `perform_create` | « L'API du TP n'a pas changé : l'ESP poste sur `/api/add/`, reçoit 201, et la réponse contient `incident` et `compteur`. » |
+| `DHT/models.py` → `Incident`, `Commentaire` | « Le journal : début, fin, durée, accusé de réception une seule fois, commentaires. » |
+| `DHT/tests.py` | « 30 tests automatiques, dont un qui rejoue exactement votre tableau 5 / 10 / 4 / 9. » |
 
-## 2. L'ESP8266 — Moniteur série (45 s)
+## 3. Le tableau de bord en direct (1 min)
 
-Je montre : le Moniteur série à 115200 bauds.
-Je dis : « Toutes les 10 secondes, l'ESP lit le DHT11, construit le JSON `{"temp": ..., "hum": ...}`
-et l'envoie en POST. Django répond **201 Created** : la mesure est enregistrée. »
+Je montre `/` : la **jauge** (aiguille + zone verte 2–8 °C), « EN DIRECT », capteur en ligne, compteur,
+escalade op1/op2/op3, graphique avec la bande verte (survol = valeur exacte), 5 dernières mesures avec
+les colonnes du tableau du prof, conformité sur 24 h.
 
-## 3. Le navigateur — /api/get (30 s)
+## 4. Un incident complet (2 min)
 
-Je montre : `http://IP_DU_PC:8000/api/get`.
-Je dis : « Voici toutes les mesures en JSON. La dernière vient d'arriver de l'ESP. »
+Je lance `python manage.py simuler_capteur --scenario incident` (ou je réchauffe le capteur avec la main).
 
-Puis j'ouvre le **tableau de bord** `http://IP_DU_PC:8000/` et je clique sur « Activer le son d'alarme ».
-Je dis : « Cette page HTML interroge la même API `/api/get` toutes les 5 secondes en JavaScript. Elle affiche
-la dernière mesure et depuis combien de secondes elle est arrivée. Au-dessus de 25 °C, elle passe en rouge et sonne. »
-(Pendant le test 30 °C de l'étape 5, laisser cette page visible : elle devient rouge et bipe.)
+- La jauge passe au **rouge**, le bandeau affiche **ALERTE** puis **SÉVÈRE** puis **CRITIQUE**, une notification
+  animée apparaît, le son retentit.
+- Sur le téléphone : l'alerte Telegram de niveau 1 arrive avec le bouton **« ✅ J'ai vu »**.
+- Je dis : « op1 est prévenu au compteur 1, op2 au compteur 3, op3 au compteur 5 — chacun une seule fois. »
+- Quand la température redescend : « ✅ retour à la normale », avec la durée de l'incident.
 
-## 4. L'administration — /admin (30 s)
+## 5. Le journal d'incidents (1 min 30)
 
-Je montre : `http://127.0.0.1:8000/admin/` → Dht11s.
-Je dis : « Les mêmes données dans l'interface d'administration de Django, à l'heure de Casablanca. »
+`/journal/` → l'incident : début, fin, **durée**, températures mini/maxi, niveau atteint, **chronologie**.
+Je me connecte comme opérateur → **« J'accuse réception »** → un 2e clic est refusé (une seule fois par incident).
+J'ajoute un commentaire : « Journalisation aujourd'hui à 7 h : porte du frigo restée ouverte, refermée à 7 h 20. »
+J'exporte le journal en Excel.
 
-## 5. Test des alertes 20 / 25 / 30 °C (1 min)
+## 6. L'administration (30 s)
 
-Je lance dans le deuxième terminal :
+`/admin` → **Configuration** : je change la plage ou les seuils d'escalade (effet immédiat).
+**Utilisateurs** : un compte opérateur avec nom, prénom, e-mail, niveau et chat_id Telegram.
 
-```powershell
-& C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File .\test_alertes.ps1
-```
+## 7. Conclusion (30 s)
 
-Je dis : « J'envoie 20, 25 puis 30 °C. Les trois reçoivent 201. Dans la console du serveur,
-seule la mesure à 30 °C affiche `[ALERTE] Gmail envoyé` et `[ALERTE] Telegram envoyé`.
-25 ne déclenche rien car le seuil est strict. »
-
-| Température | Gmail | Telegram |
-|---|---|---|
-| 20 °C | Non | Non |
-| 25 °C | Non | Non |
-| 30 °C | Oui | Oui |
-
-## 6. Les notifications reçues (30 s)
-
-Je montre : l'e-mail dans Gmail et le message Telegram (ou leurs captures d'écran).
-Je dis : « Message reçu : *⚠️ Alerte Cold Chain : température = 30.0 °C (seuil 25 °C), humidité = 50.0 %, à 16:45:02*. »
-
-## 7. Test d'erreur volontaire — 404 (15 s)
-
-Je montre : `http://IP_DU_PC:8000/api/postt` dans le navigateur.
-Je dis : « Une mauvaise URL donne 404 Not Found : Django ne connaît que `api/get` et `api/post`. »
+« L'API REST découple le capteur du serveur : l'ESP ne fait qu'envoyer du JSON ; toute l'intelligence
+(règle 2–8 °C, compteur, escalade, journal, alertes) est côté Django, testée automatiquement, et
+fonctionne en HTTP comme en MQTT. »
 
 ---
 
-## Le rôle de l'API REST (à dire en conclusion)
-
-L'API REST est le point de rencontre entre le capteur et le serveur. L'ESP8266 ne connaît rien
-de Django ni de la base de données : il envoie simplement du JSON en HTTP (POST), et n'importe quel
-client (navigateur, application mobile, tableau de bord) peut relire les données en JSON (GET).
-Les codes HTTP (201, 400, 404, 405…) disent au client si sa demande a réussi. C'est aussi au moment
-de la réception (POST) qu'on peut ajouter de la logique métier, comme ici les alertes de température.
-
 ## Questions probables du professeur
 
-**Pourquoi `perform_create` et pas une nouvelle vue ?**
-C'est la méthode que `CreateAPIView` appelle pour enregistrer l'objet. En la redéfinissant, on garde
-tout le reste (validation, réponse 201) et on ajoute seulement l'alerte après `serializer.save()`.
+**Pourquoi le calcul de `incident` et `compteur` est-il côté serveur et pas sur l'ESP ?**
+La règle et les seuils changent dans `/admin` sans re-téléverser l'ESP, et toutes les sources (HTTP, MQTT,
+simulateur) suivent exactement le même code (`services.traiter_nouvelle_mesure`).
 
-**Pourquoi `mesure.temp` et pas `data.temperature` comme dans le TP ?**
-Parce que notre champ s'appelle `temp` dans le modèle et dans le JSON de l'ESP.
+**Pourquoi le compteur ?**
+Une seule mesure hors plage peut être une erreur ou une porte ouverte quelques secondes ; le compteur mesure la
+durée du problème et sert à l'escalade : op1 tout de suite, op2 puis op3 si cela dure.
 
-**Pourquoi 25 °C ne déclenche pas d'alerte ?**
-La condition est `temp > 25` (strictement supérieur), comme demandé dans le tableau.
+**Que se passe-t-il si Telegram ou Gmail tombe en panne ?**
+La mesure est enregistrée, l'ESP reçoit 201, l'erreur est écrite dans la console et dans l'historique des
+notifications (visible sur la page de l'incident).
 
-**Que se passe-t-il si Gmail ne marche pas ?**
-L'erreur est écrite dans la console, Telegram part quand même, la mesure est enregistrée et l'ESP reçoit 201.
+**Comment évitez-vous le spam ?**
+Chaque opérateur n'est prévenu qu'une fois par incident et par niveau ; l'escalade s'arrête après l'accusé de
+réception.
 
-**Pourquoi un cooldown ?**
-L'ESP envoie toutes les 10 s : si la salle est à 28 °C, on recevrait 360 e-mails par heure.
-On limite à une alerte par minute ; `ALERT_COOLDOWN_SECONDS=0` redonne le comportement du TP.
+**Pourquoi un accusé de réception unique ?**
+C'est la règle du cahier des charges : il horodate la prise en charge (le délai est affiché) ; un 2e accusé
+renvoie l'erreur 409.
+
+**Et si le capteur tombe en panne ?**
+Alerte « capteur hors ligne » si aucune mesure n'arrive pendant le délai configuré (90 s en démo, 1500 s en mode
+20 min), puis « capteur de nouveau en ligne ».
+
+**MQTT ou HTTP ?**
+HTTP (requête / réponse) est simple et passe partout (PythonAnywhere) ; MQTT (publish / subscribe via le broker
+Mosquitto) est plus léger et temps réel, idéal sur un réseau local avec beaucoup de capteurs. Le projet gère les deux.
 
 **Où sont les mots de passe ?**
-Dans `.env`, lu par python-dotenv, et exclu de Git par `.gitignore`. `.env.example` montre les variables sans valeurs.
+Dans `.env` (lu par python-dotenv), exclu de Git ; `.env.example` montre seulement les noms des variables.
 
-**Pourquoi un mot de passe d'application Gmail ?**
-Google refuse le mot de passe normal pour SMTP. Il faut la validation en deux étapes et un mot de passe
-d'application dédié, qu'on peut révoquer sans changer le mot de passe du compte.
-
-**Pourquoi `MAILERS` au lieu de `EMAIL_HOST` dans settings.py ?**
-Django 6.1 a remplacé les réglages `EMAIL_*` par `MAILERS` et refuse les deux en même temps.
-Les valeurs sont les mêmes : SMTP, smtp.gmail.com, port 587, TLS.
-
-**Comment trouver le CHAT_ID Telegram ?**
-Envoyer `/start` au bot, puis ouvrir `https://api.telegram.org/bot<TOKEN>/getUpdates` et lire `chat.id`.
-
-**Que signifie `0.0.0.0:8000` ?**
-Le serveur écoute sur toutes les cartes réseau, donc l'ESP peut le joindre par l'IP Wi-Fi du PC.
-
-**Pourquoi l'heure dans /api/get finit par `Z` ?**
-Django stocke en UTC (`USE_TZ = True`) ; l'admin et le message d'alerte convertissent en heure de Casablanca.
+**Limites du matériel ?**
+Le DHT11 est précis à ±2 °C : suffisant pour un TP ; un vrai frigo utiliserait un DS18B20 (±0,5 °C, mesure sous 0 °C).

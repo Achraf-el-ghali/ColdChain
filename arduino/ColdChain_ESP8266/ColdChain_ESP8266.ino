@@ -4,6 +4,7 @@
 
 #include <ESP8266WiFi.h>
 #include <ESP8266HTTPClient.h>
+#include <WiFiClient.h>         // connexion HTTP
 #include <WiFiClientSecure.h>   // connexion HTTPS (site en ligne PythonAnywhere)
 #include <DHT.h>
 
@@ -16,18 +17,26 @@ DHT dht(DHTPIN, DHTTYPE);
 const char* WIFI_SSID     = "NOM_DU_WIFI";
 const char* WIFI_PASSWORD = "MOT_DE_PASSE";
 // URL de l'API en ligne (PythonAnywhere). Garder le "/" final apres add.
-const char* SERVER_URL    = "https://achraf.pythonanywhere.com/api/add/";
+const char* SERVER_URL    = "http://achraf.pythonanywhere.com/api/add/";
 // Ancienne URL (serveur Django sur le PC, meme Wi-Fi) :
 // const char* SERVER_URL = "http://10.9.11.141:8000/api/post";
 
 // true  = si le DHT11 ne repond pas, on envoie des valeurs de TEST (demo)
 // false = si le DHT11 ne repond pas, on n'envoie rien
 const bool MODE_TEST = true;
-const float TEMP_TEST = 25.0;
+const float TEMP_TEST = 5.0;    // valeur normale (plage 2 - 8 °C) : pas de fausse alerte
 const float HUM_TEST  = 50.0;
+
+// true  = demonstration : une mesure toutes les 10 s
+// false = projet final (cahier des charges) : une mesure toutes les 20 min
+const bool MODE_DEMO = true;
 // ========================
 
-const unsigned long INTERVALLE_MS = 10000;  // une mesure toutes les 10 s
+const unsigned long INTERVALLE_MS = MODE_DEMO ? 10000UL : 20UL * 60UL * 1000UL;
+
+// LED integree de la carte (D4 / GPIO2) : allumee quand le serveur signale un incident.
+// Elle est "active a l'etat bas" : LOW = allumee, HIGH = eteinte.
+#define LED_ALARME LED_BUILTIN
 
 void connecterWiFi() {
   WiFi.mode(WIFI_STA);
@@ -58,6 +67,10 @@ void setup() {
   delay(100);
   Serial.println();
   Serial.println("=== ColdChain ESP8266 + DHT11 ===");
+  Serial.print("Mode : ");
+  Serial.println(MODE_DEMO ? "demonstration (toutes les 10 s)" : "projet final (toutes les 20 min)");
+  pinMode(LED_ALARME, OUTPUT);
+  digitalWrite(LED_ALARME, HIGH);   // LED eteinte au demarrage
   dht.begin();
   connecterWiFi();
 }
@@ -95,12 +108,22 @@ void loop() {
     connecterWiFi();
   }
 
-  // HTTPS : client securise. setInsecure() = on ne verifie pas le certificat
-  // du site (suffisant pour un TP ; la connexion reste chiffree).
-  WiFiClientSecure client;
-  client.setInsecure();
+  // Choix automatique du client selon l'URL :
+  //  - "https://..." -> client securise (setInsecure = on ne verifie pas le
+  //    certificat du site ; suffisant pour un TP, la connexion reste chiffree)
+  //  - "http://..."  -> client normal
+  // (un client securise sur une URL http donne "Code HTTP : -1")
+  WiFiClient clientHttp;
+  WiFiClientSecure clientHttps;
+  clientHttps.setInsecure();
+  bool https = String(SERVER_URL).startsWith("https");
+
   HTTPClient http;
-  http.begin(client, SERVER_URL);
+  if (https) {
+    http.begin(clientHttps, SERVER_URL);
+  } else {
+    http.begin(clientHttp, SERVER_URL);
+  }
   http.addHeader("Content-Type", "application/json");
 
   int httpCode = http.POST(json);
@@ -108,7 +131,16 @@ void loop() {
   Serial.println(httpCode);           // 201 = mesure enregistree
 
   if (httpCode > 0) {
-    Serial.println("Reponse : " + http.getString());
+    String reponse = http.getString();
+    Serial.println("Reponse : " + reponse);
+    // Le serveur renvoie "incident":true/false (2 <= T <= 8 -> normal) :
+    // la LED de la carte sert d'alarme locale, visible sans ecran.
+    if (httpCode == 201) {
+      bool incident = reponse.indexOf("\"incident\":true") >= 0;
+      digitalWrite(LED_ALARME, incident ? LOW : HIGH);
+      Serial.println(incident ? "ALARME : temperature hors plage -> LED allumee"
+                              : "Temperature normale -> LED eteinte");
+    }
   } else {
     Serial.println("Erreur connexion : " + http.errorToString(httpCode));
   }

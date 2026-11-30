@@ -1,7 +1,22 @@
-# Notes du professeur — prochaine version de l'application (À NE PAS ENCORE CODER)
+# Notes du professeur — cahier des charges du projet final
 
-> Explication donnée au tableau. Simple note : rien n'est implémenté pour l'instant.
-> L'application actuelle (seuil > 25 °C, Gmail + Telegram) reste inchangée.
+> **État au 30/11/2026 : tout ce qui suit est IMPLÉMENTÉ et testé** (voir LISEZMOI.md).
+>
+> | Demande du professeur | Où c'est fait |
+> |---|---|
+> | Admin + 3 opérateurs (nom, prénom, bot Telegram) | `/admin` → Utilisateurs + fiche Opérateur (`DHT/models.py` : `Operateur`) |
+> | L'admin change les seuils (normal, sévère, critique) | `/admin` → Configuration (`temp_min`, `temp_max`, `seuil_op1/2/3`) |
+> | Règle 2 ≤ T ≤ 8 → normal, sinon incident | `DHT/services.py` → `evaluer_mesure` |
+> | `incident` (booléen) et `compteur` (if incident compteur++ else 0) | champs de `Dht11`, calculés à chaque mesure |
+> | op1, op2, op3 | champs de `Dht11` + escalade (une notification par niveau et par incident) |
+> | Mesure toutes les 20 min | `.ino` : `MODE_DEMO = false` |
+> | Journal : début, fin, durée | `Incident` + pages `/journal/` |
+> | Accusé de réception, une fois par incident | bouton (tableau de bord, journal, Telegram « J'ai vu ») ; 2e essai refusé (409) |
+> | Commentaires des opérateurs | page de l'incident `/journal/<n°>/` |
+> | Broker MQTT Mosquitto | `python manage.py mqtt_subscriber` (+ simulateur `--mqtt`) |
+> | Tableau du prof 5/10/4/9 | test automatique + `test_alertes.ps1` + `simuler_capteur --scenario prof` |
+>
+> Les sections ci-dessous gardent l'explication d'origine donnée au tableau.
 
 ## 1. Utilisateurs (4 personnes)
 
@@ -118,7 +133,46 @@ Points d'attention :
   sinon les alertes > 25 °C ne partent pas depuis le site en ligne.
 - La base en ligne est séparée de `db.sqlite3` du PC.
 
-## 9. Points à faire préciser au professeur
+## 9. À AJOUTER : un broker MQTT Mosquitto (demandé, 2026-11-30)
+
+**FAIT (30/11/2026) :** `python manage.py mqtt_subscriber` écoute `coldchain/+/mesure` et `sensors/+/dht11`
+(format du TP MQTT) ; `python manage.py simuler_capteur --mqtt` publie des mesures de test. Côté ESP, le
+code actuel reste en HTTP (compatible PythonAnywhere).
+
+Idée : en plus (ou à la place) du POST HTTP vers l'API, l'ESP8266 **publie** ses mesures
+sur un **broker MQTT** (logiciel *Eclipse Mosquitto*), et Django (ou un autre programme)
+**s'abonne** pour les recevoir.
+
+```
+DHT11 -> ESP8266 --(MQTT publish, topic ex. coldchain/frigo1/mesure)--> Mosquitto (broker)
+                                                                          |
+                                           Django / script Python (subscribe) -> base, alertes
+```
+
+Vocabulaire à connaître pour l'oral :
+- **broker** : le serveur central qui reçoit et redistribue les messages (Mosquitto) ;
+- **publish / subscribe** : l'ESP *publie*, les clients *s'abonnent* à un **topic** ;
+- **port** 1883 (sans chiffrement) ou 8883 (TLS) ;
+- **QoS** 0 / 1 / 2 : niveau de garantie de livraison.
+
+Outils probables :
+- ESP8266 : bibliothèque Arduino **PubSubClient** ;
+- Python / Django : bibliothèque **paho-mqtt** ;
+- Mosquitto installé sur le PC (Windows) pour les tests, ou un broker en ligne
+  (ex. `test.mosquitto.org` pour tester, HiveMQ Cloud gratuit).
+
+Attention (à vérifier avant de coder) : le compte **gratuit PythonAnywhere** ne permet pas
+d'héberger un broker, et ses connexions sortantes sont limitées (HTTP/HTTPS sur liste blanche) :
+Django sur PythonAnywhere ne pourra sans doute pas s'abonner à un broker MQTT externe.
+→ Il faudra choisir où tourne le broker et l'abonné (PC, broker cloud, autre hébergeur).
+
+Questions à poser au prof :
+- MQTT **remplace**-t-il l'API REST (`/api/add/`) ou s'**ajoute**-t-il à elle ?
+- Mosquitto sur le PC (réseau local) ou un broker en ligne ?
+- Quels topics (un par frigo ? un pour les alertes ?) et quel QoS ?
+- Faut-il un utilisateur / mot de passe sur le broker (conseillé) ?
+
+## 10. Points à faire préciser au professeur
 
 - Quand op2 et op3 passent-ils à 1 ? Probablement une **escalade** selon le compteur
   (ex. compteur ≥ 1 → op1, compteur plus grand → op2, puis op3), liée aux seuils

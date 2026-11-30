@@ -12,8 +12,8 @@ from django.urls import reverse
 
 from django.utils import timezone
 
-from .models import (CommandeLed, Commentaire, Configuration, Dht11, EtatBroker, Incident,
-                     Notification, Operateur)
+from .models import (CommandeLed, Commentaire, Configuration, Dht11, EtatBroker, EtatCarte,
+                     Incident, Notification, Operateur)
 
 admin.site.site_header = "Cold Chain – Administration"
 admin.site.site_title = "Cold Chain"
@@ -40,6 +40,7 @@ class ConfigurationAdmin(admin.ModelAdmin):
          {"fields": ("seuil_op1", "seuil_op2", "seuil_op3", "escalade_stop_si_accuse")}),
         ("Surveillance", {"fields": ("hors_ligne_apres_s", "notifications_actives",
                                      "led_alarme_auto")}),
+        ("IA predictive", {"fields": ("alerte_predictive_min",)}),
     )
 
     def changelist_view(self, request, extra_context=None):
@@ -165,3 +166,11 @@ class EtatBrokerAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request):
         return False
+
+
+
+@admin.register(EtatCarte)
+class EtatCarteAdmin(admin.ModelAdmin):
+    list_display = ("carte", "statut", "statut_le", "led_rapportee", "led_rapportee_le",
+                    "dernier_broker", "derniere_mesure_le")
+    readonly_fields = [f.name for f in EtatCarte._meta.fields]

@@ -111,10 +111,16 @@ def etat(request):
         "stats_24h": services.statistiques(24),
         "led": services.etat_led(),
         "brokers": services.etat_brokers(),
+        "prevision": services.analyser_tendance(conf=conf),
+        "jumeau": services.jumeau(),
         "mqtt": {"broker": f"{settings.MQTT_HOST}:{settings.MQTT_PORT}",
                  "topic_led": settings.MQTT_TOPIC_LED_FMT.format(carte=settings.MQTT_CARTE),
                  "connexion_requise": settings.LED_CONNEXION_REQUISE,
-                 "actif": settings.MQTT_ACTIF},
+                 "actif": settings.MQTT_ACTIF,
+                 "websocket": settings.MQTT_WEBSOCKET_URL if any(
+                     b["nom"] == "public" for b in settings.MQTT_BROKERS) else None,
+                 "prefixe_public": next((b["prefixe"] for b in settings.MQTT_BROKERS
+                                         if b["nom"] == "public"), "")},
         "utilisateur": {
             "connecte": user.is_authenticated,
             "nom": (user.get_full_name() or user.get_username()) if user.is_authenticated
@@ -324,4 +330,83 @@ def pont_brokers(request):
             n += 1
         except (KeyError, TypeError, ValueError):
             continue
+    for c in request.data.get("cartes", []):      # jumeau numerique vu du PC
+        try:
+            services.maj_jumeau(
+                str(c["carte"])[:64], statut=str(c.get("statut") or "inconnu")[:10],
+                led_rapportee=str(c.get("led_rapportee") or "")[:3],
+                dernier_broker=str(c.get("dernier_broker") or "")[:20],
+                statut_le=parse_datetime(c["statut_le"]) if c.get("statut_le") else None,
+                led_rapportee_le=parse_datetime(c["led_rapportee_le"])
+                if c.get("led_rapportee_le") else None)
+        except (KeyError, TypeError, ValueError):
+            continue
     return Response({"ok": True, "brokers_mis_a_jour": n})
+
+
+
+# ---------------------------------------------------------------------------
+# Nouveautes IoT : IA predictive, jumeau numerique, observabilite
+#   GET /api/prevision/   tendance (regression lineaire), prevision de depassement, anomalie
+#   GET /api/jumeau/      jumeau numerique de la carte (desire / rapporte / delta)
+#   GET /metrics          metriques au format Prometheus (Grafana)
+# ---------------------------------------------------------------------------
+@api_view(['GET'])
+def prevision(request):
+    return Response(services.analyser_tendance())
+
+
+@api_view(['GET'])
+def jumeau_numerique(request):
+    return Response(services.jumeau(request.GET.get("carte") or None))
+
+
+def metriques_prometheus(request):
+    """Format texte Prometheus 0.0.4 : a brancher sur Prometheus + Grafana."""
+    from django.http import HttpResponse
+
+    conf = Configuration.get()
+    derniere = Dht11.objects.order_by("-pk").first()
+    s = services.statistiques(24)
+    p = services.analyser_tendance(conf=conf)
+    lignes = []
+
+    def metrique(nom, aide, valeur, type_="gauge", etiquettes=""):
+        if valeur is None:
+            return
+        if not any(l.startswith(f"# HELP {nom} ") for l in lignes):
+            lignes.append(f"# HELP {nom} {aide}")
+            lignes.append(f"# TYPE {nom} {type_}")
+        lignes.append(f"{nom}{etiquettes} {float(valeur)}")
+
+    metrique("coldchain_temperature_celsius", "Derniere temperature mesuree",
+             derniere.temp if derniere else None)
+    metrique("coldchain_humidite_pourcent", "Derniere humidite mesuree",
+             derniere.hum if derniere else None)
+    metrique("coldchain_compteur", "Mesures hors plage consecutives",
+             derniere.compteur if derniere else None)
+    metrique("coldchain_incident_ouvert", "1 si un incident est en cours",
+             int(Incident.objects.filter(fin__isnull=True).exists()))
+    metrique("coldchain_plage_min_celsius", "Borne basse de la plage normale", conf.temp_min)
+    metrique("coldchain_plage_max_celsius", "Borne haute de la plage normale", conf.temp_max)
+    metrique("coldchain_conformite_24h_pourcent", "Mesures conformes sur 24 h",
+             s["conformite_pct"])
+    metrique("coldchain_mkt_24h_celsius", "Mean Kinetic Temperature sur 24 h", s["mkt"])
+    metrique("coldchain_tendance_celsius_par_minute", "Pente de la regression lineaire",
+             p["pente_c_par_min"])
+    metrique("coldchain_prevision_depassement_minutes", "Minutes avant sortie de la plage",
+             p["prevision_min"])
+    metrique("coldchain_mesures_total", "Nombre total de mesures", Dht11.objects.count(),
+             "counter")
+    metrique("coldchain_incidents_total", "Nombre total d'incidents", Incident.objects.count(),
+             "counter")
+    for b in services.etat_brokers():
+        etiq = f'{{broker="{b["nom"]}"}}'
+        metrique("coldchain_broker_connecte", "1 si le broker MQTT est connecte",
+                 int(b["connecte"]), etiquettes=etiq)
+        metrique("coldchain_broker_latence_ms", "Latence aller-retour du broker",
+                 b["latence_ms"], etiquettes=etiq)
+        metrique("coldchain_broker_messages", "Messages recus par broker",
+                 b["nb_messages"], "counter", etiq)
+    return HttpResponse("\n".join(lignes) + "\n",
+                        content_type="text/plain; version=0.0.4; charset=utf-8")

@@ -45,4 +45,12 @@ urlpatterns = [
     path("api/pont/commandes/<int:pk>/relayee/", api.pont_commande_relayee,
          name='pont_commande_relayee'),
     path("api/pont/brokers/", api.pont_brokers, name='pont_brokers'),
+
+    # --- Nouveautes IoT : IA predictive, jumeau numerique, observabilite, PWA ---
+    path("api/prevision/", api.prevision, name='api_prevision'),
+    path("api/jumeau/", api.jumeau_numerique, name='api_jumeau'),
+    path("metrics", api.metriques_prometheus, name='metrics'),
+    path("manifest.webmanifest", views.manifeste, name='manifeste'),
+    path("sw.js", views.service_worker, name='service_worker'),
+    path("icone.svg", views.icone, name='icone'),
 ]

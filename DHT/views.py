@@ -250,3 +250,62 @@ def telegram_webhook(request):
                    f"recevoir les alertes Cold Chain.")
         _repondre_telegram("send_message", chat_id=chat_id, text=reponse)
     return JsonResponse({"ok": True})
+
+
+
+# ---------------------------------------------------------------------------
+# PWA : tableau de bord installable sur le telephone (manifeste + service worker)
+# ---------------------------------------------------------------------------
+ICONE_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">'
+    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0" stop-color="#3b6fd8"/><stop offset="1" stop-color="#6c8ff0"/></linearGradient></defs>'
+    '<rect width="512" height="512" rx="112" fill="url(#g)"/>'
+    '<g stroke="#fff" stroke-width="30" stroke-linecap="round" fill="none">'
+    '<path d="M256 96v320M117 176l278 160M117 336l278-160"/>'
+    '<path d="M216 116l40 40 40-40M216 396l40-40 40 40"/></g>'
+    '<circle cx="256" cy="256" r="44" fill="#fff"/></svg>')
+
+
+def icone(request):
+    return HttpResponse(ICONE_SVG, content_type="image/svg+xml")
+
+
+def manifeste(request):
+    return JsonResponse({
+        "name": "Cold Chain Monitoring",
+        "short_name": "Cold Chain",
+        "description": "Surveillance de la chaine du froid (ESP8266 + DHT11)",
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "background_color": "#0f1419",
+        "theme_color": "#3b6fd8",
+        "lang": "fr",
+        "icons": [{"src": "/icone.svg", "sizes": "any", "type": "image/svg+xml",
+                   "purpose": "any maskable"}],
+    }, content_type="application/manifest+json")
+
+
+SERVICE_WORKER = """// Service worker Cold Chain : page hors connexion + mise en cache de l'interface
+const CACHE = "coldchain-v1";
+const HORS_LIGNE = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>" +
+  "<body style='font-family:system-ui;background:#0f1419;color:#e6eaf0;display:grid;place-items:center;height:100vh;margin:0'>" +
+  "<div style='text-align:center'><h1>❄️ Cold Chain</h1><p>Hors connexion : les mesures reviendront avec le réseau.</p></div>";
+self.addEventListener("install", (e) => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["/", "/icone.svg"]))); });
+self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener("fetch", (e) => {
+  const req = e.request;
+  if (req.method !== "GET" || new URL(req.url).origin !== location.origin) return;
+  if (req.mode === "navigate") {
+    e.respondWith(fetch(req).then((r) => { const copie = r.clone(); caches.open(CACHE).then((c) => c.put(req, copie)); return r; })
+      .catch(() => caches.match(req).then((r) => r || new Response(HORS_LIGNE, { headers: { "Content-Type": "text/html; charset=utf-8" } }))));
+  }
+});
+"""
+
+
+def service_worker(request):
+    reponse = HttpResponse(SERVICE_WORKER, content_type="application/javascript")
+    reponse["Service-Worker-Allowed"] = "/"
+    return reponse

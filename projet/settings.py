@@ -113,7 +113,7 @@ AUTH_PASSWORD_VALIDATORS = [
 # Internationalization
 # https://docs.djangoproject.com/en/6.1/topics/i18n/
 
-LANGUAGE_CODE = "en-us"
+LANGUAGE_CODE = "fr-fr"   # administration et messages Django en francais
 
 TIME_ZONE = "Africa/Casablanca"
 
@@ -162,20 +162,74 @@ MAILERS = {
 }
 DEFAULT_FROM_EMAIL = gmail_user or "webmaster@localhost"
 
-# Destinataire de l'e-mail d'alerte
+# Contact "par defaut" (.env) : recoit les alertes de niveau 1 tant
+# qu'aucun operateur de niveau 1 n'est cree dans l'administration.
 ALERT_EMAIL_TO = os.getenv("ALERT_EMAIL_TO", "").strip()
 
 # Telegram
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+# Secret partage avec Telegram pour le bouton "J'ai vu" (webhook)
+TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
 
-# Regles d'alerte : seuil strict (> 25) et delai anti-spam entre deux alertes
-ALERT_THRESHOLD = float(os.getenv("ALERT_THRESHOLD") or 25)
-ALERT_COOLDOWN_SECONDS = int(os.getenv("ALERT_COOLDOWN_SECONDS") or 60)
+# Adresse publique du site, utilisee dans les liens des alertes
+# (ex. https://achraf.pythonanywhere.com). Vide = adresse de la requete.
+SITE_URL = os.getenv("SITE_URL", "").strip().rstrip("/")
 
-# Cache en memoire : sert a retenir l'heure de la derniere alerte (anti-spam)
-CACHES = {
-    "default": {
-        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
-    }
+
+def _env_float(nom, defaut):
+    try:
+        return float(os.getenv(nom) or defaut)
+    except ValueError:
+        return defaut
+
+
+def _env_int(nom, defaut):
+    try:
+        return int(os.getenv(nom) or defaut)
+    except ValueError:
+        return defaut
+
+
+# =====================================================================
+# CHAINE DU FROID (cahier des charges du professeur)
+#   2 <= T <= 8  -> normal ; sinon -> incident
+# Valeurs de depart : ensuite, l'administrateur les modifie dans
+# /admin -> Configuration (sans redemarrer le serveur).
+# =====================================================================
+COLDCHAIN_DEFAULTS = {
+    "temp_min": _env_float("TEMP_MIN", 2.0),
+    "temp_max": _env_float("TEMP_MAX", 8.0),
+    "seuil_op1": _env_int("SEUIL_OP1", 1),   # compteur >= 1 -> operateur 1 (alerte)
+    "seuil_op2": _env_int("SEUIL_OP2", 3),   # compteur >= 3 -> operateur 2 (severe)
+    "seuil_op3": _env_int("SEUIL_OP3", 5),   # compteur >= 5 -> operateur 3 (critique)
+    "hors_ligne_apres_s": _env_int("HORS_LIGNE_APRES_S", 90),
+}
+
+# =====================================================================
+# MQTT (broker Mosquitto) : canal facultatif, en plus de l'API HTTP.
+# Lance avec : python manage.py mqtt_subscriber
+# =====================================================================
+MQTT_HOST = os.getenv("MQTT_HOST", "127.0.0.1")
+MQTT_PORT = _env_int("MQTT_PORT", 1883)
+MQTT_USERNAME = os.getenv("MQTT_USERNAME") or None
+MQTT_PASSWORD = os.getenv("MQTT_PASSWORD") or None
+# Topics ecoutes : celui du projet + celui du TP MQTT du professeur
+MQTT_TOPICS_MESURES = ["coldchain/+/mesure", "sensors/+/dht11"]
+
+# Comptes : page de connexion du site (operateurs) et redirections
+LOGIN_URL = "/connexion/"
+LOGIN_REDIRECT_URL = "/journal/"
+LOGOUT_REDIRECT_URL = "/"
+
+# Journal des evenements dans la console du serveur
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "simple": {"format": "[{asctime}] {levelname} {message}", "style": "{",
+                   "datefmt": "%H:%M:%S"},
+    },
+    "handlers": {"console": {"class": "logging.StreamHandler", "formatter": "simple"}},
+    "loggers": {"DHT": {"handlers": ["console"], "level": "INFO", "propagate": False}},
 }

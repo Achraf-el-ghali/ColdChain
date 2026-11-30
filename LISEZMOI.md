@@ -23,9 +23,16 @@ En ligne : **https://achraf.pythonanywhere.com/**
 | Alertes | Telegram (avec bouton **« ✅ J'ai vu »**) + Gmail ; retour à la normale ; prise en charge ; **capteur hors ligne** |
 | Tableau de bord | jauge animée, compteur et escalade op1/op2/op3, graphique interactif avec la bande 2–8 °C, 5 dernières mesures (colonnes du tableau du prof), conformité 24 h, son d'alarme, notifications animées |
 | Exports | journal et mesures en CSV (Excel) |
+| **IA prédictive** | régression linéaire sur la série récente : pente °C/min, R², **prévision du dépassement** (« 8 °C dans 4 min »), **alerte avant l'incident**, détection d'**anomalie** du capteur |
+| **MKT (pharma)** | *Mean Kinetic Temperature* sur 24 h (norme USP <1079>, ΔH/R = 10 000 K) |
+| **Jumeau numérique** | état **désiré** (serveur) / **rapporté** (carte, LWT `online/offline`, état LED) et **écart** — `/api/jumeau/` |
+| **MQTT 5** | expiration des commandes LED, propriétés utilisateur (source), **abonnements partagés** `$share/<groupe>/…` (`--groupe`) |
+| **Temps réel** | le navigateur s'abonne en **MQTT sur WebSocket** (`wss://`) : badge « ⚡ reçu en direct » |
+| **Observabilité** | `/metrics` au format **Prometheus** (Grafana) |
+| **PWA** | tableau de bord **installable** sur le téléphone, page hors connexion |
 | **Multi-brokers** | **Mosquitto (PC)** + **broker.hivemq.com** (Internet) + **HiveMQ Cloud TLS** (optionnel) écoutés en parallèle, anti-doublon, latence mesurée, **supervision** sur le tableau de bord, **pont** MQTT → PythonAnywhere, **basculement automatique** de l'ESP |
 | MQTT | broker **Mosquitto** + `python manage.py mqtt_subscriber` (topics `coldchain/+/mesure` et `sensors/+/dht11` du TP) ; code ESP **MQTT** dans `arduino/ColdChain_ESP8266_MQTT/` |
-| Qualité | **49 tests automatiques**, secrets dans `.env`, code commenté en français |
+| Qualité | **62 tests automatiques**, secrets dans `.env`, code commenté en français |
 
 ## 2. Structure du projet
 
@@ -42,7 +49,7 @@ ColdChain/
 │   ├── api.py                 API REST (Dlist, Dhtviews + état, incidents, accusé, commentaires)
 │   ├── views.py               pages : tableau de bord, journal, connexion, exports, webhook Telegram
 │   ├── admin.py               administration (configuration, comptes opérateurs, journal)
-│   ├── tests.py               49 tests automatiques
+│   ├── tests.py               62 tests automatiques
 │   ├── templates/             base, dashboard, journal, journal_detail, connexion
 │   └── management/commands/   init_coldchain, simuler_capteur, mqtt_subscriber,
 │                              verifier_capteur, telegram_webhook
@@ -192,10 +199,25 @@ ESP8266 ──MQTT──► Mosquitto (PC, principal) ┐      broker.hivemq.com
 
 Test sans carte : `python manage.py simuler_capteur --mqtt --broker public --scenario prof`.
 
+## 8 ter. Nouveautés IoT
+
+| Nouveauté | Où | Comment la montrer |
+|---|---|---|
+| IA prédictive (edge analytics) | `services.analyser_tendance`, `verifier_prevision` ; carte « 🔮 IA prédictive » ; `/api/prevision/` | `python manage.py simuler_capteur --scenario derive` : l'alerte « 🔮 » part **avant** 8 °C |
+| Détection d'anomalie | même analyse (saut > 3σ et > 3 °C) | une mesure aberrante affiche « 🧪 Anomalie détectée » |
+| MKT | `services.mkt`, statistiques, `/metrics` | case « MKT (pharma) » du tableau de bord |
+| Jumeau numérique | modèle `EtatCarte`, `/api/jumeau/`, badge « 🪞 » de la carte LED | cliquer LED ON : écart puis « synchronisé » quand la carte confirme |
+| MQTT 5 | `services.proprietes_mqtt5`, `mqtt_subscriber --groupe coldchain` | console : « (MQTT 5) [abonnement partage $share/coldchain] » |
+| Temps réel WebSocket | tableau de bord (`mqtt.js` 4.3.7, `MQTT_WEBSOCKET_URL`) | badge « ⚡ 7,2 °C reçu en direct » à chaque message |
+| Observabilité | `/metrics` | `curl http://127.0.0.1:8000/metrics` (format Prometheus) |
+| PWA | `/manifest.webmanifest`, `/sw.js` | Chrome sur téléphone → « Installer l'application » |
+
+L'alerte prédictive est réglable dans **/admin → Configuration → IA prédictive** (délai, 0 = désactivée).
+
 ## 9. Tests
 
 ```powershell
-.\.venv\Scripts\python.exe manage.py test DHT                     # 49 tests automatiques
+.\.venv\Scripts\python.exe manage.py test DHT                     # 62 tests automatiques
 .\.venv\Scripts\python.exe manage.py simuler_capteur --scenario prof      # tableau du prof
 .\.venv\Scripts\python.exe manage.py simuler_capteur --scenario incident  # escalade op1 -> op3
 & C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File .\test_alertes.ps1

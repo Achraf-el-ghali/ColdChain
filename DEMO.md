@@ -60,6 +60,18 @@ l'ESP bascule tout seul sur le broker Internet. » J'arrête Mosquitto (`net sto
 **hors ligne**, l'autre continue. Le pont envoie tout au site PythonAnywhere, et le bouton LED du site en ligne
 allume la carte à travers le pont.
 
+## 4 quater. Les nouveautés IoT (1 min 30)
+
+- **IA prédictive** : `python manage.py simuler_capteur --mqtt --scenario derive`. La flèche de la carte
+  « 🔮 » tourne vers le haut, puis : « 8 °C atteint dans ≈ 20 s » et l'**alerte prédictive** part AVANT
+  l'incident. Je dis : « régression linéaire sur la série récente ; on prévient l'opérateur avant que la
+  chaîne du froid soit rompue — c'est de la maintenance prédictive. »
+- **Temps réel** : le badge « ⚡ reçu en direct » : le navigateur est abonné en MQTT sur WebSocket.
+- **Jumeau numérique** : badge « 🪞 » : état désiré (serveur) contre état rapporté (carte), avec l'écart.
+- **MKT** : « indicateur de l'industrie pharmaceutique : les pics de chaleur comptent plus qu'une moyenne ».
+- **Observabilité** : `/metrics` → « branchable sur Prometheus et Grafana ».
+- **PWA** : sur le téléphone, « Installer l'application ».
+
 ## 5. Le journal d'incidents (1 min 30)
 
 `/journal/` → l'incident : début, fin, **durée**, températures mini/maxi, niveau atteint, **chronologie**.
@@ -105,6 +117,23 @@ renvoie l'erreur 409.
 **Et si le capteur tombe en panne ?**
 Alerte « capteur hors ligne » si aucune mesure n'arrive pendant le délai configuré (90 s en démo, 1500 s en mode
 20 min), puis « capteur de nouveau en ligne ».
+
+**Qu'est-ce que l'« IA » de votre projet ?**
+Une régression linéaire (moindres carrés) sur les mesures récentes : la pente donne la vitesse de
+réchauffement, le R² dit si la tendance est fiable ; on en déduit l'heure du dépassement de 8 °C et on
+alerte avant. Simple, explicable et assez léger pour tourner sur un petit serveur (edge computing).
+
+**C'est quoi le MKT ?**
+La *Mean Kinetic Temperature* : une moyenne pondérée par l'équation d'Arrhenius (ΔH/R = 10 000 K) utilisée
+par l'industrie pharmaceutique ; 2 h à 15 °C dégradent plus un vaccin que ne le laisse croire la moyenne.
+
+**C'est quoi un jumeau numérique ?**
+La copie côté serveur de l'état de la carte : ce qu'on lui a demandé (désiré) et ce qu'elle a confirmé
+(rapporté). L'écart montre une commande pas encore appliquée ou une carte déconnectée (LWT).
+
+**Qu'apporte MQTT 5 ?**
+L'expiration des messages (une vieille commande LED n'est jamais appliquée), des propriétés (qui a envoyé
+la commande) et les abonnements partagés pour répartir la charge entre plusieurs serveurs.
 
 **Pourquoi plusieurs brokers ?**
 Disponibilité (si un broker tombe, l'autre prend le relais), et architecture hybride : le broker local donne

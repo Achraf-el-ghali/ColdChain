@@ -315,7 +315,7 @@ class LedMqttTests(BaseColdChain):
     def test_bouton_led_publie_sur_le_topic_du_tp(self):
         rep = self.client.post("/api/led/", {"etat": "ON"}, content_type="application/json")
         self.assertEqual(rep.status_code, 200)
-        self.mqtt.assert_called_once_with("devices/esp8266-001/cmd/led", "ON")
+        self.mqtt.assert_called_once_with("devices/esp8266-001/cmd/led", "ON", source="dashboard")
         self.assertTrue(CommandeLed.objects.get().envoyee)
 
     def test_routes_du_tp_mqtt(self):
@@ -405,7 +405,7 @@ class MultiBrokersTests(BaseColdChain):
         self.assertEqual(resultats, [("local", True, ""), ("public", True, "")])
 
     def test_un_broker_en_panne_n_arrete_pas_les_autres(self):
-        def publier(broker, topic, message):
+        def publier(broker, topic, message, source="django"):
             if broker["nom"] == "local":
                 raise services.MqttIndisponible("Mosquitto arrete")
         with mock.patch("DHT.services._publier_sur", side_effect=publier):
@@ -471,3 +471,126 @@ class PontPythonAnywhereTests(BaseColdChain):
     def test_pont_desactive_sans_jeton_configure(self):
         rep = self.client.get("/api/pont/commandes/", HTTP_X_PONT_TOKEN="")
         self.assertEqual(rep.status_code, 403)
+
+
+def creer_serie(valeurs, pas_min=1.0):
+    """Cree des mesures espacees de `pas_min` minutes (sans passer par l'API)."""
+    debut = timezone.now() - timedelta(minutes=pas_min * len(valeurs))
+    mesures = []
+    for i, v in enumerate(valeurs):
+        m = Dht11.objects.create(temp=v, hum=50)
+        Dht11.objects.filter(pk=m.pk).update(dt=debut + timedelta(minutes=pas_min * i))
+        m.refresh_from_db()
+        mesures.append(m)
+    return mesures
+
+
+class IAPredictiveTests(BaseColdChain):
+    def test_prevision_de_depassement(self):
+        creer_serie([3.0, 3.4, 3.8, 4.2, 4.6, 5.0, 5.4, 5.8, 6.2, 6.6])   # +0,4 °C/min
+        p = services.analyser_tendance()
+        self.assertEqual(p["tendance"], "hausse")
+        self.assertAlmostEqual(p["pente_c_par_min"], 0.4, places=2)
+        self.assertGreater(p["r2"], 0.99)
+        self.assertTrue(p["fiable"])
+        self.assertEqual(p["seuil_vise"], "max")
+        self.assertAlmostEqual(p["prevision_min"], 3.5, places=1)        # (8 - 6,6) / 0,4
+
+    def test_alerte_predictive_une_seule_fois_par_episode(self):
+        self.operateur("op1", 1, chat_id="111")
+        mesures = creer_serie([3.0, 3.4, 3.8, 4.2, 4.6, 5.0, 5.4, 5.8, 6.2, 6.6])
+        services.verifier_prevision(mesures[-1])
+        services.verifier_prevision(mesures[-1])
+        self.assertEqual(Notification.objects.filter(type="prevision").count(), 1)
+        self.assertIn("Alerte prédictive", Notification.objects.get(type="prevision").message)
+        # la temperature se stabilise : l'alerte se rearme
+        stable = creer_serie([5.0] * 12)
+        services.verifier_prevision(stable[-1])
+        self.assertIsNone(Configuration.get().prevision_signalee_le)
+
+    def test_pas_de_prevision_si_stable(self):
+        creer_serie([5.0, 5.1, 5.0, 4.9, 5.0, 5.1, 5.0, 4.9, 5.0, 5.0])
+        p = services.analyser_tendance()
+        self.assertEqual(p["tendance"], "stable")
+        self.assertIsNone(p["prevision_min"])
+
+    def test_detection_d_anomalie(self):
+        creer_serie([5.0, 5.1, 5.0, 5.1, 5.0, 5.1, 15.0])
+        p = services.analyser_tendance()
+        self.assertTrue(p["anomalie"])
+        self.assertIn("saut", p["anomalie_texte"])
+
+    def test_alerte_predictive_desactivable(self):
+        self.conf.alerte_predictive_min = 0
+        self.conf.save()
+        mesures = creer_serie([3.0, 3.4, 3.8, 4.2, 4.6, 5.0, 5.4, 5.8, 6.2, 6.6])
+        self.assertEqual(services.verifier_prevision(mesures[-1]), {})
+
+    def test_mkt(self):
+        self.assertEqual(services.mkt([5.0, 5.0, 5.0]), 5.0)
+        self.assertGreater(services.mkt([0.0, 10.0]), 5.0)   # les pics de chaleur pesent plus
+        self.assertIsNone(services.mkt([]))
+        creer_serie([4.0, 6.0])
+        self.assertIsNotNone(self.client.get("/api/stats/").json()["mkt"])
+
+
+class JumeauNumeriqueTests(BaseColdChain):
+    def test_synchronise_puis_ecart(self):
+        self.assertFalse(services.jumeau()["synchronise"])
+        self.client.get("/api/led/on/")
+        services.maj_jumeau("esp8266-001", led_rapportee="ON", statut="online")
+        j = self.client.get("/api/jumeau/").json()
+        self.assertTrue(j["synchronise"])
+        self.assertEqual(j["rapporte"]["statut"], "online")
+        self.client.get("/api/led/off/")
+        j = self.client.get("/api/jumeau/").json()
+        self.assertEqual(j["delta"]["led"], {"desire": "OFF", "rapporte": "ON"})
+
+    @override_settings(PONT_TOKEN="jeton-pont")
+    def test_le_pont_transmet_le_jumeau(self):
+        self.client.post("/api/pont/brokers/", {"brokers": [], "cartes": [
+            {"carte": "esp8266-001", "statut": "offline", "led_rapportee": "OFF"}]},
+            content_type="application/json", HTTP_X_PONT_TOKEN="jeton-pont")
+        self.assertEqual(services.jumeau()["rapporte"]["statut"], "offline")
+
+
+class ObservabiliteEtPwaTests(BaseColdChain):
+    def test_metriques_prometheus(self):
+        self.poster(11)
+        rep = self.client.get("/metrics")
+        self.assertEqual(rep.status_code, 200)
+        texte = rep.content.decode()
+        self.assertIn("# TYPE coldchain_temperature_celsius gauge", texte)
+        self.assertIn("coldchain_temperature_celsius 11.0", texte)
+        self.assertIn("coldchain_incident_ouvert 1.0", texte)
+
+    def test_pwa(self):
+        manifeste = self.client.get("/manifest.webmanifest").json()
+        self.assertEqual(manifeste["display"], "standalone")
+        self.assertIn("javascript", self.client.get("/sw.js")["Content-Type"])
+        self.assertIn("svg", self.client.get("/icone.svg")["Content-Type"])
+        self.assertContains(self.client.get("/"), 'rel="manifest"')
+
+    def test_proprietes_mqtt5(self):
+        props = services.proprietes_mqtt5("dashboard", 300)
+        self.assertEqual(props.MessageExpiryInterval, 300)
+        self.assertIn(("source", "dashboard"), props.UserProperty)
+
+    def test_etat_contient_les_nouveautes(self):
+        etat = self.client.get("/api/etat/").json()
+        for cle in ("prevision", "jumeau", "brokers"):
+            self.assertIn(cle, etat)
+        self.assertIn("mkt", etat["stats_24h"])
+
+
+class IASerieContinueTests(BaseColdChain):
+    def test_les_anciennes_mesures_ne_faussent_pas_la_prevision(self):
+        ancienne = creer_serie([7.2, 25.0, 3.0])                 # vieille session
+        Dht11.objects.filter(pk__in=[m.pk for m in ancienne]).update(
+            dt=timezone.now() - timedelta(hours=3))
+        creer_serie([4.0, 4.4, 4.8, 5.2, 5.6, 6.0, 6.4, 6.8, 7.2], pas_min=0.05)  # toutes les 3 s
+        p = services.analyser_tendance()
+        self.assertEqual(p["n"], 9)                                  # seulement la serie recente
+        self.assertTrue(p["fiable"])
+        self.assertLess(p["prevision_min"], 1)
+

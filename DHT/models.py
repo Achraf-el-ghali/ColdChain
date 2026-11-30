@@ -65,7 +65,11 @@ class Configuration(models.Model):
     led_alarme_auto = models.BooleanField(
         "allumer la LED de la carte (MQTT) pendant un incident", default=True,
         help_text="publie ON au debut de l'incident et OFF au retour a la normale")
+    alerte_predictive_min = models.PositiveSmallIntegerField(
+        "alerte predictive si depassement prevu dans moins de (min)", default=15,
+        help_text="IA : regression lineaire sur les dernieres mesures ; 0 = desactivee")
     hors_ligne_signale_le = models.DateTimeField(null=True, blank=True, editable=False)
+    prevision_signalee_le = models.DateTimeField(null=True, blank=True, editable=False)
     modifie_le = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -238,6 +242,8 @@ class Notification(models.Model):
         ("prise_en_charge", "Prise en charge"),
         ("hors_ligne", "Capteur hors ligne"),
         ("en_ligne", "Capteur de nouveau en ligne"),
+        ("prevision", "Alerte predictive (avant incident)"),
+        ("anomalie", "Anomalie du capteur"),
     ]
     CANAUX = [("telegram", "Telegram"), ("email", "E-mail"), ("console", "Console")]
 
@@ -312,3 +318,28 @@ class EtatBroker(models.Model):
 
     def __str__(self):
         return f"{self.libelle} ({self.hote}:{self.port})"
+
+
+class EtatCarte(models.Model):
+    """Jumeau numerique (digital twin / "device shadow") d'une carte ESP8266.
+
+    - etat DESIRE  : ce que le serveur a demande (derniere commande LED) ;
+    - etat RAPPORTE : ce que la carte a annonce (state/led, status LWT, mesures).
+    L'ecart entre les deux ("delta") montre si la carte est synchronisee.
+    """
+
+    carte = models.CharField(max_length=64, unique=True)
+    statut = models.CharField(max_length=10, default="inconnu",
+                              help_text="online / offline (LWT MQTT) / inconnu")
+    statut_le = models.DateTimeField(null=True, blank=True)
+    led_rapportee = models.CharField(max_length=3, blank=True)
+    led_rapportee_le = models.DateTimeField(null=True, blank=True)
+    derniere_mesure_le = models.DateTimeField(null=True, blank=True)
+    dernier_broker = models.CharField(max_length=20, blank=True)
+
+    class Meta:
+        verbose_name = "jumeau numerique d'une carte"
+        verbose_name_plural = "jumeaux numeriques des cartes"
+
+    def __str__(self):
+        return f"{self.carte} ({self.statut})"

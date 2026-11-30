@@ -272,6 +272,7 @@ def traiter_nouvelle_mesure(mesure: Dht11, base_url: str = "") -> List[Evenement
     evenements = evaluer_mesure(mesure)
     try:
         notifier(evenements, base_url)
+        verifier_prevision(mesure)          # IA : alerte avant l'incident
     except Exception as e:  # jamais d'erreur 500 pour l'ESP a cause d'une alerte
         log.exception("Erreur pendant les notifications : %s", e)
     return evenements
@@ -398,6 +399,7 @@ def statistiques(heures: int = 24, maintenant=None) -> dict:
     maintenant = maintenant or timezone.now()
     depuis = maintenant - timedelta(hours=heures)
     qs = Dht11.objects.filter(dt__gte=depuis, temp__isnull=False)
+    temperatures = list(qs.values_list("temp", flat=True))
     agg = qs.aggregate(nb=Count("id"), tmin=Min("temp"), tmax=Max("temp"), tmoy=Avg("temp"),
                        hmoy=Avg("hum"), hors_plage=Count("id", filter=Q(incident=True)))
     nb = agg["nb"] or 0
@@ -410,6 +412,7 @@ def statistiques(heures: int = 24, maintenant=None) -> dict:
         "hum_moy": round(agg["hmoy"], 1) if agg["hmoy"] is not None else None,
         "conformite_pct": round(100 * (nb - agg["hors_plage"]) / nb, 1) if nb else None,
         "nb_incidents": Incident.objects.filter(debut__gte=depuis).count(),
+        "mkt": mkt(temperatures),          # Mean Kinetic Temperature (pharmacie)
     }
 
 
@@ -435,10 +438,11 @@ def topic_sans_prefixe(broker: dict, topic: str) -> str:
 
 
 def client_mqtt(broker: dict, client_id: Optional[str] = None):
-    """Client paho configure pour un broker (identifiants, TLS)."""
+    """Client paho MQTT 5 configure pour un broker (identifiants, TLS)."""
     import paho.mqtt.client as mqtt
 
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id or "")
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id or "",
+                         protocol=mqtt.MQTTv5)
     if broker.get("utilisateur"):
         client.username_pw_set(broker["utilisateur"], broker.get("mot_de_passe"))
     if broker.get("tls"):
@@ -446,8 +450,21 @@ def client_mqtt(broker: dict, client_id: Optional[str] = None):
     return client
 
 
-def _publier_sur(broker: dict, topic: str, message: str) -> None:
-    """Publie un message retenu (QoS 1) sur UN broker et attend son accuse."""
+def proprietes_mqtt5(source: str = "django", expiration_s: Optional[int] = None):
+    """Proprietes MQTT 5 d'un message : expiration, type de contenu, proprietes utilisateur."""
+    from paho.mqtt.packettypes import PacketTypes
+    from paho.mqtt.properties import Properties
+
+    props = Properties(PacketTypes.PUBLISH)
+    if expiration_s:
+        props.MessageExpiryInterval = int(expiration_s)
+    props.ContentType = "text/plain"
+    props.UserProperty = [("source", source), ("application", "coldchain")]
+    return props
+
+
+def _publier_sur(broker: dict, topic: str, message: str, source: str = "django") -> None:
+    """Publie un message retenu (QoS 1, MQTT 5) sur UN broker et attend son accuse."""
     try:
         client = client_mqtt(broker)
     except ImportError as e:
@@ -458,7 +475,8 @@ def _publier_sur(broker: dict, topic: str, message: str) -> None:
         raise MqttIndisponible(f"{broker['hote']}:{broker['port']} injoignable ({e})") from e
     client.loop_start()
     try:
-        info = client.publish(topic_broker(broker, topic), message, qos=1, retain=True)
+        info = client.publish(topic_broker(broker, topic), message, qos=1, retain=True,
+                              properties=proprietes_mqtt5(source, settings.MQTT_EXPIRATION_LED_S))
         try:
             info.wait_for_publish(timeout=5)   # accuse de reception du broker (QoS 1)
         except (RuntimeError, ValueError) as e:
@@ -470,7 +488,7 @@ def _publier_sur(broker: dict, topic: str, message: str) -> None:
         client.loop_stop()
 
 
-def mqtt_publier(topic: str, message: str) -> List[tuple]:
+def mqtt_publier(topic: str, message: str, source: str = "django") -> List[tuple]:
     """Publie sur TOUS les brokers configures. Retourne [(nom, ok, erreur), ...].
 
     Leve MqttIndisponible seulement si AUCUN broker n'a accepte le message.
@@ -478,7 +496,7 @@ def mqtt_publier(topic: str, message: str) -> List[tuple]:
     resultats = []
     for broker in settings.MQTT_BROKERS:
         try:
-            _publier_sur(broker, topic, message)
+            _publier_sur(broker, topic, message, source)
             resultats.append((broker["nom"], True, ""))
         except MqttIndisponible as e:
             resultats.append((broker["nom"], False, str(e)))
@@ -509,7 +527,8 @@ def publier_led(commande: str, source: str = "dashboard", user=None,
         log.info("LED %s en attente du pont (%s)", commande, source)
         return cmd
     try:
-        resultats = mqtt_publier(settings.MQTT_TOPIC_LED_FMT.format(carte=carte), commande)
+        resultats = mqtt_publier(settings.MQTT_TOPIC_LED_FMT.format(carte=carte), commande,
+                                 source=source)
         cmd.envoyee = True
         cmd.brokers = ", ".join(f"{n} {'OK' if ok else 'echec'}" for n, ok, _ in resultats)
         cmd.erreur = " ; ".join(f"{n} : {e}" for n, ok, e in resultats if not ok)[:1000]
@@ -620,3 +639,157 @@ def desarchiver(incident: Incident) -> Incident:
     incident.archive_par = None
     incident.save(update_fields=["archive", "archive_le", "archive_par"])
     return incident
+
+
+# ---------------------------------------------------------------------------
+# 9) IA EMBARQUEE / MAINTENANCE PREDICTIVE
+#    Regression lineaire (moindres carres) sur les dernieres mesures :
+#    pente en °C/min, qualite R², prevision du depassement de la plage,
+#    alerte AVANT l'incident, detection d'anomalie du capteur (saut brutal).
+# ---------------------------------------------------------------------------
+PENTE_MIN = 0.05        # °C/min : en dessous, la temperature est consideree stable
+R2_MIN = 0.6            # qualite minimale de la droite pour faire confiance a la prevision
+POINTS_MIN = 8          # nombre minimal de mesures pour une prevision
+
+
+def analyser_tendance(n: int = 20, conf: Optional[Configuration] = None) -> dict:
+    """Tendance des `n` dernieres mesures et prevision de sortie de la plage."""
+    from statistics import pstdev
+
+    conf = conf or Configuration.get()
+    recents = list(Dht11.objects.filter(temp__isnull=False, dt__isnull=False)
+                   .order_by("-pk").values_list("dt", "temp")[:n])
+    # On ne garde que la serie CONTINUE la plus recente : on s'arrete au premier
+    # "trou" (capteur coupe, ancienne session), sinon la droite melange deux periodes.
+    points = recents[:1]
+    if len(recents) >= 2:
+        pas = max((recents[0][0] - recents[1][0]).total_seconds(), 1)
+        for (d_recent, _), point in zip(recents, recents[1:]):
+            if (d_recent - point[0]).total_seconds() > max(15, 4 * pas):
+                break
+            points.append(point)
+    points = points[::-1]
+    res = {"n": len(points), "pente_c_par_min": None, "r2": None, "tendance": "inconnue",
+           "prevision_min": None, "seuil_vise": None, "temp_dans_30_min": None,
+           "fiable": False, "anomalie": False, "anomalie_texte": ""}
+    if len(points) < 5:
+        return res
+    t0 = points[0][0]
+    xs = [(d - t0).total_seconds() / 60 for d, _ in points]
+    ys = [v for _, v in points]
+    if xs[-1] - xs[0] < 0.1:
+        return res
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    sxx = sum((x - mx) ** 2 for x in xs)
+    pente = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
+    origine = my - pente * mx
+    ss_tot = sum((y - my) ** 2 for y in ys)
+    ss_res = sum((y - (pente * x + origine)) ** 2 for x, y in zip(xs, ys))
+    r2 = 1 - ss_res / ss_tot if ss_tot > 0 else 1.0
+    actuel = ys[-1]
+    res.update(pente_c_par_min=round(pente, 3), r2=round(r2, 2),
+               temp_dans_30_min=round(pente * (xs[-1] + 30) + origine, 1),
+               tendance="stable" if abs(pente) < PENTE_MIN else
+               ("hausse" if pente > 0 else "baisse"),
+               fiable=len(points) >= POINTS_MIN and r2 >= R2_MIN)
+    if conf.plage_ok(actuel):
+        if pente >= PENTE_MIN:
+            res.update(prevision_min=round((conf.temp_max - actuel) / pente, 1), seuil_vise="max")
+        elif pente <= -PENTE_MIN:
+            res.update(prevision_min=round((actuel - conf.temp_min) / -pente, 1), seuil_vise="min")
+    # Anomalie : saut entre les 2 dernieres mesures tres superieur aux variations habituelles
+    ecarts = [ys[i + 1] - ys[i] for i in range(len(ys) - 1)]
+    if len(ecarts) >= 4:
+        sigma = pstdev(ecarts[:-1])
+        if abs(ecarts[-1]) > max(3 * sigma, 3.0):
+            res.update(anomalie=True,
+                       anomalie_texte=f"saut de {ecarts[-1]:+.1f} °C en une mesure "
+                                      f"(variation habituelle ±{sigma:.2f} °C) : capteur "
+                                      f"deplace, porte ouverte ou mesure erronee ?")
+    return res
+
+
+def verifier_prevision(mesure: Dht11, conf: Optional[Configuration] = None) -> dict:
+    """Alerte predictive : prevenir l'operateur 1 AVANT que l'incident n'arrive.
+
+    Une seule alerte par episode : elle se rearme quand le risque disparait.
+    """
+    conf = conf or Configuration.get()
+    if not conf.alerte_predictive_min:
+        return {}
+    p = analyser_tendance(conf=conf)
+    if p["anomalie"]:
+        log.warning("Anomalie capteur : %s", p["anomalie_texte"])
+    risque = (not mesure.incident and p["fiable"] and p["prevision_min"] is not None
+              and p["prevision_min"] <= conf.alerte_predictive_min)
+    if not risque:
+        if conf.prevision_signalee_le is not None:
+            Configuration.objects.filter(pk=1).update(prevision_signalee_le=None)
+        return p
+    pris = (Configuration.objects.filter(pk=1, prevision_signalee_le__isnull=True)
+            .update(prevision_signalee_le=timezone.now()))
+    if pris:
+        limite = conf.temp_max if p["seuil_vise"] == "max" else conf.temp_min
+        sens = "hausse" if p["seuil_vise"] == "max" else "baisse"
+        delai = (f"{p['prevision_min']:.0f} min" if p["prevision_min"] >= 1
+                 else f"{max(1, round(p['prevision_min'] * 60))} s")
+        envoyer(f"🔮 Alerte prédictive Cold Chain : température en {sens} "
+                f"({p['pente_c_par_min']:+.2f} °C/min, fiabilité R² = {p['r2']:.2f}).\n"
+                f"Au rythme actuel, {limite:g} °C sera atteint dans ≈ {delai} "
+                f"(actuellement {mesure.temp:.1f} °C).\n"
+                f"Vérifiez le réfrigérateur AVANT l'incident.",
+                destinataires_niveau(1), "prevision", sujet="Cold Chain – alerte prédictive")
+        log.warning("Alerte predictive : depassement prevu dans %s min", p["prevision_min"])
+    return p
+
+
+def mkt(temperatures) -> Optional[float]:
+    """Mean Kinetic Temperature (temperature cinetique moyenne), norme pharmaceutique.
+
+    MKT = (ΔH/R) / -ln( moyenne( exp(-ΔH / (R·T)) ) )   avec ΔH/R = 10 000 K
+    (ΔH = 83,144 kJ/mol, valeur de reference de l'USP <1079>). Les pics de chaleur
+    pesent plus qu'une simple moyenne : c'est l'indicateur utilise pour juger
+    si un vaccin ou un medicament a ete degrade.
+    """
+    import math
+
+    temps = [t for t in temperatures if t is not None]
+    if not temps:
+        return None
+    dh_r = 10000.0
+    moyenne = sum(math.exp(-dh_r / (t + 273.15)) for t in temps) / len(temps)
+    return round(dh_r / -math.log(moyenne) - 273.15, 2)
+
+
+# ---------------------------------------------------------------------------
+# 10) JUMEAU NUMERIQUE (digital twin / "device shadow") de la carte
+# ---------------------------------------------------------------------------
+def maj_jumeau(carte: str, **champs):
+    from .models import EtatCarte
+
+    obj, _ = EtatCarte.objects.update_or_create(carte=carte, defaults=champs)
+    return obj
+
+
+def jumeau(carte: Optional[str] = None) -> dict:
+    """Etat desire (serveur) / rapporte (carte) et ecart entre les deux."""
+    from .models import EtatCarte
+
+    carte = carte or settings.MQTT_CARTE
+    ec = EtatCarte.objects.filter(carte=carte).first()
+    led = etat_led(carte)
+    derniere = Dht11.objects.order_by("-pk").first()
+    desire = {"led": led["etat"]}
+    rapporte = {
+        "led": (ec.led_rapportee or None) if ec else None,
+        "statut": ec.statut if ec else "inconnu",
+        "temperature": derniere.temp if derniere else None,
+        "humidite": derniere.hum if derniere else None,
+        "dernier_broker": (ec.dernier_broker or None) if ec else None,
+    }
+    delta = {k: {"desire": v, "rapporte": rapporte.get(k)}
+             for k, v in desire.items() if v is not None and v != rapporte.get(k)}
+    return {"carte": carte, "desire": desire, "rapporte": rapporte, "delta": delta,
+            "synchronise": not delta and rapporte["led"] is not None,
+            "led_rapportee_le": ec.led_rapportee_le if ec else None,
+            "statut_le": ec.statut_le if ec else None}

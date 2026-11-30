@@ -8,6 +8,9 @@ Simule l'ESP8266 (utile sans carte, ou pour la demonstration).
     python manage.py simuler_capteur --scenario incident
         -> une excursion qui monte jusqu'au niveau critique (op3) puis revient
 
+    python manage.py simuler_capteur --scenario derive
+        -> montee lente 4,0 -> 8,4 °C : alerte predictive puis incident
+
     python manage.py simuler_capteur --scenario normal --nombre 20
         -> des mesures normales autour de 5 °C
 
@@ -26,6 +29,8 @@ SCENARIOS = {
     "prof": [5.0, 10.0, 4.0, 9.0],
     "incident": [5.0, 5.5, 9.5, 10.2, 11.0, 11.4, 11.1, 9.8, 6.5, 5.2],
     "froid": [4.0, 1.5, 0.8, 0.5, 1.2, 3.0, 4.5],
+    # derive lente vers 8 °C : l'IA previent AVANT l'incident (alerte predictive)
+    "derive": [round(4.0 + 0.4 * i, 1) for i in range(12)],
 }
 
 

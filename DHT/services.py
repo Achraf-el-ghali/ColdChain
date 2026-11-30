@@ -425,19 +425,30 @@ def mqtt_publier(topic: str, message: str) -> None:
     """Publie un message sur le broker Mosquitto (QoS 1, retenu : la carte
     recoit le dernier etat meme si elle se reconnecte apres)."""
     try:
-        import paho.mqtt.publish as publish
+        import paho.mqtt.client as mqtt
     except ImportError as e:
         raise MqttIndisponible("paho-mqtt n'est pas installe (pip install -r requirements.txt)") \
             from e
-    auth = ({"username": settings.MQTT_USERNAME, "password": settings.MQTT_PASSWORD}
-            if settings.MQTT_USERNAME else None)
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+    if settings.MQTT_USERNAME:
+        client.username_pw_set(settings.MQTT_USERNAME, settings.MQTT_PASSWORD)
     try:
-        publish.single(topic, payload=message, qos=1, retain=True,
-                       hostname=settings.MQTT_HOST, port=settings.MQTT_PORT, auth=auth,
-                       keepalive=10)
+        client.connect(settings.MQTT_HOST, settings.MQTT_PORT, keepalive=10)
     except OSError as e:
         raise MqttIndisponible(f"broker MQTT injoignable ({settings.MQTT_HOST}:"
                                f"{settings.MQTT_PORT}) : {e}") from e
+    client.loop_start()
+    try:
+        info = client.publish(topic, message, qos=1, retain=True)
+        try:
+            info.wait_for_publish(timeout=5)   # attend l'accuse de reception du broker (QoS 1)
+        except (RuntimeError, ValueError) as e:
+            raise MqttIndisponible(f"publication MQTT impossible : {e}") from e
+        if not info.is_published():
+            raise MqttIndisponible("le broker n'a pas confirme la publication (5 s)")
+    finally:
+        client.disconnect()
+        client.loop_stop()
 
 
 def publier_led(commande: str, source: str = "dashboard", user=None,

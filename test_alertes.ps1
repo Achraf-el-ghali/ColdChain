@@ -1,36 +1,32 @@
-﻿# Test des alertes Cold Chain : envoie 20, 25 puis 30 degres sur l'API.
-# Avant de lancer :
-#   1) mettre ALERT_COOLDOWN_SECONDS=0 dans .env (sinon une seule alerte par minute)
-#   2) (re)demarrer le serveur : .\.venv\Scripts\python.exe manage.py runserver 0.0.0.0:8000
+﻿# Test de la chaine du froid : envoie le tableau du professeur (5, 10, 4, 9 °C)
+# puis une excursion de 5 mesures a 11 °C (escalade op1 -> op2 -> op3) et un retour a 5 °C.
+# Avant de lancer : demarrer le serveur  .\.venv\Scripts\python.exe manage.py runserver 0.0.0.0:8000
 # Lancer : & C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File .\test_alertes.ps1
-# Resultat attendu dans la console du serveur :
-#   20 et 25 -> aucune ligne [ALERTE] ; 30 -> "[ALERTE] Gmail envoyé" et "[ALERTE] Telegram envoyé"
+# Plage normale par defaut : 2 <= T <= 8 (modifiable dans /admin -> Configuration).
+# Equivalent sans PowerShell : python manage.py simuler_capteur --scenario prof
 
-$url = "http://127.0.0.1:8000/api/post"
-
-# Lire le cooldown dans .env pour prevenir si ce n'est pas 0
-$cooldown = $null
-if (Test-Path ".env") {
-    $ligne = Select-String -Path ".env" -Pattern '^\s*ALERT_COOLDOWN_SECONDS\s*=\s*(\d+)' | Select-Object -First 1
-    if ($ligne) { $cooldown = [int]$ligne.Matches[0].Groups[1].Value }
-}
-if ($cooldown -ne 0) {
-    Write-Host "ATTENTION : ALERT_COOLDOWN_SECONDS n'est pas a 0 dans .env (valeur : $cooldown)." -ForegroundColor Yellow
-    Write-Host "L'alerte a 30 degres peut etre 'ignoree (cooldown)' si une alerte est partie recemment." -ForegroundColor Yellow
-    Write-Host ""
-}
+param([string]$url = "http://127.0.0.1:8000/api/post")
 
 $tests = @(
-    @{ temp = 20.0; hum = 50.0; attendu = "Pas d'alerte" },
-    @{ temp = 25.0; hum = 50.0; attendu = "Pas d'alerte (seuil strict > 25)" },
-    @{ temp = 30.0; hum = 50.0; attendu = "Alerte Gmail + Telegram" }
+    @{ temp = 5.0;  attendu = "incident 0, compteur 0" },
+    @{ temp = 10.0; attendu = "incident 1, compteur 1 -> op1 prevenu" },
+    @{ temp = 4.0;  attendu = "incident 0, compteur 0 -> retour a la normale" },
+    @{ temp = 9.0;  attendu = "incident 1, compteur 1 -> op1 prevenu" },
+    @{ temp = 11.0; attendu = "compteur 2" },
+    @{ temp = 11.0; attendu = "compteur 3 -> op2 prevenu (severe)" },
+    @{ temp = 11.0; attendu = "compteur 4" },
+    @{ temp = 11.0; attendu = "compteur 5 -> op3 prevenu (critique)" },
+    @{ temp = 5.0;  attendu = "retour a la normale : fin de l'incident" }
 )
 
+Write-Host "Temp.     | incident compteur op1 op2 op3 | attendu"
 foreach ($t in $tests) {
-    $json = @{ temp = $t.temp; hum = $t.hum } | ConvertTo-Json -Compress
+    $json = @{ temp = $t.temp; hum = 50.0 } | ConvertTo-Json -Compress
     try {
-        $rep = Invoke-RestMethod -Uri $url -Method Post -Body $json -ContentType "application/json"
-        Write-Host ("{0} °C -> 201 Created, id={1}, dt={2}  | attendu : {3}" -f $t.temp, $rep.id, $rep.dt, $t.attendu) -ForegroundColor Green
+        $r = Invoke-RestMethod -Uri $url -Method Post -Body $json -ContentType "application/json"
+        $ligne = "{0,5} °C  |    {1}        {2}      {3}   {4}   {5}  | {6}" -f $t.temp, [int]$r.incident, $r.compteur, [int]$r.op1, [int]$r.op2, [int]$r.op3, $t.attendu
+        $couleur = if ($r.incident) { "Red" } else { "Green" }
+        Write-Host $ligne -ForegroundColor $couleur
     }
     catch {
         $code = $_.Exception.Response.StatusCode.value__
@@ -41,4 +37,4 @@ foreach ($t in $tests) {
 }
 
 Write-Host ""
-Write-Host "Regarder la console du serveur pour les lignes [ALERTE], puis la boite Gmail et Telegram."
+Write-Host "Voir le tableau de bord (http://127.0.0.1:8000/), le journal (/journal/) et les alertes Telegram / Gmail."

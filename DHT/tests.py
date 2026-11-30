@@ -1,3 +1,306 @@
-from django.test import TestCase
+"""
+Tests automatiques du projet Cold Chain :  python manage.py test
 
-# Create your tests here.
+Aucun vrai message n'est envoye : Telegram est remplace par une fonction
+factice (mock) et les e-mails restent en memoire (mail.outbox).
+"""
+import json
+from datetime import timedelta
+from unittest import mock
+
+from django.contrib.auth import get_user_model
+from django.core import mail
+from django.core.exceptions import ValidationError
+from django.test import TestCase, override_settings
+from django.utils import timezone
+
+from . import services
+from .management.commands.mqtt_subscriber import convertir, enregistrer_message
+from .models import Commentaire, Configuration, Dht11, Incident, Notification, Operateur
+
+User = get_user_model()
+
+SANS_CONTACTS = dict(TELEGRAM_TOKEN="jeton-de-test", TELEGRAM_CHAT_ID="", ALERT_EMAIL_TO="",
+                     SITE_URL="", TELEGRAM_WEBHOOK_SECRET="secret-test")
+
+
+@override_settings(**SANS_CONTACTS)
+class BaseColdChain(TestCase):
+    def setUp(self):
+        patcher = mock.patch("DHT.services.envoyer_telegram")
+        self.telegram = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.conf = Configuration.get()   # plage 2 - 8, seuils 1 / 3 / 5
+
+    def poster(self, temp, hum=50.0, url="/api/post"):
+        rep = self.client.post(url, {"temp": temp, "hum": hum}, content_type="application/json")
+        self.assertEqual(rep.status_code, 201, rep.content)
+        return rep.json()
+
+    def operateur(self, username, niveau, chat_id="", email=""):
+        user = User.objects.create_user(username, email=email, password="Mdp-de-test-123",
+                                        first_name="Op", last_name=str(niveau))
+        Operateur.objects.create(user=user, niveau=niveau, telegram_chat_id=chat_id)
+        return user
+
+    def chats_telegram(self):
+        return [c.args[0] for c in self.telegram.call_args_list]
+
+
+class AlgorithmeDuProfesseurTests(BaseColdChain):
+    def test_tableau_du_professeur(self):
+        """5, 10, 4, 9 °C -> incident 0,1,0,1 et compteur 0,1,0,1 (tableau au tableau)."""
+        reponses = [self.poster(t) for t in (5, 10, 4, 9)]
+        self.assertEqual([r["incident"] for r in reponses], [False, True, False, True])
+        self.assertEqual([r["compteur"] for r in reponses], [0, 1, 0, 1])
+        self.assertEqual([r["op1"] for r in reponses], [False, True, False, True])
+        self.assertEqual([r["op2"] for r in reponses], [False] * 4)
+        self.assertEqual(Incident.objects.count(), 2)
+
+    def test_bornes_incluses(self):
+        """2 <= T <= 8 -> normal (bornes incluses)."""
+        self.assertFalse(self.poster(2.0)["incident"])
+        self.assertFalse(self.poster(8.0)["incident"])
+        self.assertTrue(self.poster(8.1)["incident"])
+        self.assertTrue(self.poster(1.9)["incident"])
+
+    def test_compteur_et_escalade(self):
+        """compteur++ tant que l'incident dure ; op1 a 1, op2 a 3, op3 a 5."""
+        reponses = [self.poster(12) for _ in range(6)]
+        self.assertEqual([r["compteur"] for r in reponses], [1, 2, 3, 4, 5, 6])
+        self.assertEqual([r["op2"] for r in reponses], [False, False, True, True, True, True])
+        self.assertEqual([r["op3"] for r in reponses], [False] * 4 + [True, True])
+        inc = Incident.objects.get()
+        self.assertEqual((inc.niveau, inc.nb_mesures, inc.compteur_max), (3, 6, 6))
+        self.assertTrue(inc.est_ouvert)
+
+    def test_temperature_absente_ne_cree_pas_incident(self):
+        rep = self.client.post("/api/post", {"temp": None, "hum": 40},
+                               content_type="application/json")
+        self.assertEqual(rep.status_code, 201)
+        self.assertFalse(rep.json()["incident"])
+
+
+class EscaladeEtNotificationsTests(BaseColdChain):
+    def setUp(self):
+        super().setUp()
+        self.op1 = self.operateur("op1", 1, chat_id="111", email="op1@test.ma")
+        self.op2 = self.operateur("op2", 2, chat_id="222")
+        self.op3 = self.operateur("op3", 3, chat_id="333")
+
+    def test_chaque_operateur_prevenu_une_seule_fois(self):
+        for _ in range(7):
+            self.poster(11)
+        self.assertEqual(self.chats_telegram(), ["111", "222", "333"])
+        self.assertEqual(len(mail.outbox), 1)                  # e-mail de l'op1
+        self.assertIn("niveau 1", mail.outbox[0].subject)
+
+    def test_retour_a_la_normale(self):
+        for t in (11, 11, 11, 5):
+            self.poster(t)
+        inc = Incident.objects.get()
+        self.assertFalse(inc.est_ouvert)
+        self.assertEqual(inc.niveau, 2)
+        # alertes op1, op2 puis "retour a la normale" pour op1 et op2
+        self.assertEqual(self.chats_telegram(), ["111", "222", "111", "222"])
+        self.assertTrue(Notification.objects.filter(type="retour_normal").exists())
+
+    def test_escalade_arretee_apres_accuse(self):
+        self.poster(11)                                        # op1 prevenu
+        services.accuser_reception(Incident.objects.get(), self.op1)
+        self.telegram.reset_mock()
+        for _ in range(5):
+            self.poster(11)
+        self.assertNotIn("222", self.chats_telegram())          # pas d'escalade
+        self.assertEqual(Incident.objects.get().niveau, 3)     # niveau tout de meme suivi
+
+    def test_erreur_telegram_ne_bloque_pas_l_esp(self):
+        self.telegram.side_effect = RuntimeError("Telegram en panne")
+        rep = self.poster(11)
+        self.assertTrue(rep["incident"])
+        self.assertTrue(Notification.objects.filter(canal="telegram", succes=False).exists())
+
+    def test_notifications_desactivees(self):
+        self.conf.notifications_actives = False
+        self.conf.save()
+        self.poster(11)
+        self.telegram.assert_not_called()
+        self.assertTrue(Notification.objects.filter(canal="console").exists())
+
+
+class ContactParDefautTests(BaseColdChain):
+    @override_settings(TELEGRAM_CHAT_ID="999", ALERT_EMAIL_TO="defaut@test.ma")
+    def test_contact_du_env_si_aucun_operateur(self):
+        self.poster(11)
+        self.assertEqual(self.chats_telegram(), ["999"])
+        self.assertEqual(mail.outbox[0].to, ["defaut@test.ma"])
+
+
+class AccuseEtCommentairesTests(BaseColdChain):
+    def setUp(self):
+        super().setUp()
+        self.op1 = self.operateur("op1", 1)
+        self.poster(11)
+        self.inc = Incident.objects.get()
+
+    def test_accuse_une_seule_fois(self):
+        self.client.force_login(self.op1)
+        url = f"/api/incidents/{self.inc.pk}/accuser/"
+        self.assertEqual(self.client.post(url).status_code, 200)
+        self.assertEqual(self.client.post(url).status_code, 409)
+        self.inc.refresh_from_db()
+        self.assertEqual(self.inc.accuse_par, self.op1)
+
+    def test_accuse_refuse_si_non_connecte_ou_non_operateur(self):
+        url = f"/api/incidents/{self.inc.pk}/accuser/"
+        self.assertEqual(self.client.post(url).status_code, 401)
+        self.client.force_login(User.objects.create_user("visiteur", password="x"))
+        self.assertEqual(self.client.post(url).status_code, 403)
+
+    def test_page_journal_accuse_et_commentaire(self):
+        self.client.force_login(self.op1)
+        url = f"/journal/{self.inc.pk}/"
+        self.assertRedirects(self.client.post(url, {"action": "accuser"}), url)
+        self.assertRedirects(self.client.post(url, {"action": "commenter",
+                                                    "texte": "Porte du frigo refermée"}), url)
+        page = self.client.get(url)
+        self.assertContains(page, "Porte du frigo refermée")
+        self.assertContains(page, "Pris en charge")
+        self.assertEqual(Commentaire.objects.count(), 1)
+
+    def test_commentaire_vide_refuse(self):
+        self.client.force_login(self.op1)
+        rep = self.client.post(f"/api/incidents/{self.inc.pk}/commentaires/", {"texte": "  "},
+                               content_type="application/json")
+        self.assertEqual(rep.status_code, 400)
+
+
+class HorsLigneTests(BaseColdChain):
+    def test_alerte_hors_ligne_une_seule_fois_puis_retour(self):
+        self.operateur("op1", 1, chat_id="111")
+        self.poster(5)
+        Dht11.objects.update(dt=timezone.now() - timedelta(seconds=600))
+        self.assertTrue(services.verifier_hors_ligne())
+        self.assertFalse(services.verifier_hors_ligne())       # pas de doublon
+        self.poster(5)                                         # le capteur revient
+        types = list(Notification.objects.values_list("type", flat=True))
+        self.assertIn("hors_ligne", types)
+        self.assertIn("en_ligne", types)
+
+    def test_pas_d_alerte_si_capteur_recent(self):
+        self.poster(5)
+        self.assertFalse(services.verifier_hors_ligne())
+
+
+class TelegramWebhookTests(BaseColdChain):
+    def setUp(self):
+        super().setUp()
+        self.op1 = self.operateur("op1", 1, chat_id="111")
+        self.poster(11)
+        self.inc = Incident.objects.get()
+
+    def appel(self, update, secret="secret-test"):
+        with mock.patch("DHT.views._repondre_telegram") as repondre:
+            rep = self.client.post("/telegram/webhook/", json.dumps(update),
+                                   content_type="application/json",
+                                   HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN=secret)
+        return rep, repondre
+
+    def test_secret_obligatoire(self):
+        rep, _ = self.appel({}, secret="faux")
+        self.assertEqual(rep.status_code, 403)
+
+    def test_bouton_j_ai_vu(self):
+        cb = {"callback_query": {"id": "1", "from": {"id": 111}, "data": f"ack:{self.inc.pk}"}}
+        rep, repondre = self.appel(cb)
+        self.assertEqual(rep.status_code, 200)
+        self.inc.refresh_from_db()
+        self.assertEqual(self.inc.accuse_par, self.op1)
+        self.assertIn("accusé de réception enregistré", repondre.call_args.kwargs["text"])
+
+    def test_chat_inconnu(self):
+        texte = services.accuse_depuis_telegram("555", f"ack:{self.inc.pk}")
+        self.assertIn("introuvable", texte)
+        self.assertIsNone(Incident.objects.get().accuse_le)
+
+    def test_start_donne_le_chat_id(self):
+        _, repondre = self.appel({"message": {"text": "/start", "chat": {"id": 777}}})
+        self.assertIn("777", repondre.call_args.kwargs["text"])
+
+
+class PagesEtApiTests(BaseColdChain):
+    def test_routes_du_tp_inchangees(self):
+        self.poster(5, url="/api/post")
+        self.poster(6, url="/api/add/")
+        data = self.client.get("/api/get").json()["data"]
+        self.assertEqual([m["temp"] for m in data], [5.0, 6.0])
+        self.assertEqual(self.client.get("/api/add/").status_code, 405)
+        self.assertEqual(self.client.post("/api/post", {"temp": "abc"},
+                                          content_type="application/json").status_code, 400)
+
+    def test_les_variables_ne_sont_pas_modifiables_par_le_client(self):
+        rep = self.client.post("/api/post", {"temp": 5, "hum": 50, "incident": True,
+                                             "compteur": 99}, content_type="application/json")
+        self.assertEqual((rep.json()["incident"], rep.json()["compteur"]), (False, 0))
+
+    def test_pages(self):
+        self.poster(11)
+        inc = Incident.objects.get()
+        for url in ("/", "/journal/", f"/journal/{inc.pk}/", "/connexion/",
+                    "/journal/?statut=ouverts"):
+            self.assertEqual(self.client.get(url).status_code, 200, url)
+
+    def test_api_etat(self):
+        for t in (5, 11):
+            self.poster(t)
+        etat = self.client.get("/api/etat/").json()
+        self.assertEqual(etat["derniere"]["temp"], 11.0)
+        self.assertEqual(etat["incident"]["niveau"], 1)
+        self.assertTrue(etat["capteur"]["en_ligne"])
+        self.assertEqual(etat["stats_24h"]["conformite_pct"], 50.0)
+        self.assertEqual(len(etat["mesures"]), 2)
+
+    def test_export_csv(self):
+        self.poster(11)
+        self.assertEqual(self.client.get("/export/mesures.csv").status_code, 302)  # connexion
+        self.client.force_login(self.operateur("op1", 1))
+        rep = self.client.get("/export/incidents.csv")
+        self.assertEqual(rep.status_code, 200)
+        self.assertIn("text/csv", rep["Content-Type"])
+        self.assertIn("incident;debut;fin", rep.content.decode("utf-8-sig").splitlines()[0])
+
+
+class ConfigurationTests(BaseColdChain):
+    def test_validation(self):
+        self.conf.temp_min, self.conf.temp_max = 8, 2
+        with self.assertRaises(ValidationError):
+            self.conf.full_clean()
+        self.conf.temp_min, self.conf.temp_max = 2, 8
+        self.conf.seuil_op1, self.conf.seuil_op2, self.conf.seuil_op3 = 3, 2, 5
+        with self.assertRaises(ValidationError):
+            self.conf.full_clean()
+
+    def test_une_seule_configuration(self):
+        Configuration(temp_min=0, temp_max=4).save()
+        self.assertEqual(Configuration.objects.count(), 1)
+        self.assertEqual(Configuration.get().temp_max, 4)
+
+    def test_nouvelle_plage_appliquee(self):
+        self.conf.temp_min, self.conf.temp_max = -50, 25
+        self.conf.save()
+        self.assertFalse(self.poster(25)["incident"])
+        self.assertTrue(self.poster(30)["incident"])
+
+
+class MqttTests(BaseColdChain):
+    def test_formats_acceptes(self):
+        self.assertEqual(convertir(b'{"temp": 5.5, "hum": 40}'), {"temp": 5.5, "hum": 40})
+        self.assertEqual(convertir(b'{"temperature": 25, "humidity": 40}'),
+                         {"temp": 25, "hum": 40})
+
+    def test_message_mqtt_enregistre_comme_http(self):
+        m = enregistrer_message("coldchain/esp8266-001/mesure", b'{"temp": 12, "hum": 50}')
+        self.assertTrue(m.incident)
+        self.assertEqual(m.compteur, 1)
+        with self.assertRaises(ValueError):
+            enregistrer_message("coldchain/x/mesure", b'{"temp": "chaud"}')

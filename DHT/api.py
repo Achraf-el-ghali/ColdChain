@@ -1,14 +1,29 @@
-from .models import Dht11
-from .serializers import DHT11serialize
+"""
+API REST du projet Cold Chain.
+
+Routes du TP (inchangees pour l'ESP8266) :
+    GET  /api/get        -> Dlist     : toutes les mesures {"data": [...]}
+    POST /api/post       -> Dhtviews  : ajoute une mesure (reponse 201)
+    POST /api/add/       -> Dhtviews  : meme vue, adresse du TP du professeur
+
+Ajouts :
+    GET  /api/etat/                         etat complet pour le tableau de bord
+    GET  /api/stats/?heures=24              statistiques
+    GET  /api/incidents/?statut=ouverts     journal des incidents
+    GET  /api/incidents/<id>/               detail (commentaires, notifications)
+    POST /api/incidents/<id>/accuser/       accuse de reception (connecte)
+    POST /api/incidents/<id>/commentaires/  commentaire {"texte": "..."} (connecte)
+"""
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework import generics, status
 from rest_framework.decorators import api_view
-from rest_framework import generics
 from rest_framework.response import Response
 
-from django.conf import settings
-from django.core.cache import cache
-from django.core.mail import send_mail
-from django.utils import timezone
-import telebot
+from . import services
+from .models import Configuration, Dht11, Incident
+from .serializers import (CommentaireSerializer, DHT11serialize, IncidentDetailSerializer,
+                          IncidentSerializer)
 
 
 @api_view(['GET'])
@@ -24,56 +39,146 @@ class Dhtviews(generics.CreateAPIView):
     serializer_class = DHT11serialize
 
     # Appelee par Django REST juste apres la validation du JSON recu en POST.
-    # On enregistre la mesure, puis on decide s'il faut envoyer une alerte.
     def perform_create(self, serializer):
         # 1) Enregistrer la mesure dans la base (comme avant)
         mesure = serializer.save()
+        # 2) Appliquer l'algorithme du professeur (incident, compteur, op1/op2/op3),
+        #    tenir le journal d'incidents et prevenir les operateurs.
+        #    Les erreurs d'envoi sont gerees dans services : l'ESP recoit toujours 201,
+        #    et la reponse contient incident / compteur (l'ESP allume sa LED si incident).
+        services.traiter_nouvelle_mesure(mesure, base_url=self.request.build_absolute_uri("/"))
 
-        # 2) Pas d'alerte si la temperature n'est pas STRICTEMENT > seuil
-        #    (25 degres -> pas d'alerte, 30 degres -> alerte)
-        seuil = settings.ALERT_THRESHOLD
-        if mesure.temp is None or mesure.temp <= seuil:
-            return
 
-        # 3) Anti-spam : au plus une alerte toutes les ALERT_COOLDOWN_SECONDS.
-        #    On note dans le cache Django qu'une alerte vient de partir ;
-        #    cache.add() echoue si la note existe deja (= cooldown en cours).
-        #    Avec 0 seconde, pas de cooldown : une alerte par mesure (TP).
-        delai = settings.ALERT_COOLDOWN_SECONDS
-        if delai > 0:
-            if not cache.add("derniere_alerte", timezone.now(), timeout=delai):
-                print(f"[ALERTE] ignorée (cooldown {delai} s) : "
-                      f"{mesure.temp:.1f} °C", flush=True)
-                return
+# ---------------------------------------------------------------------------
+# Etat pour le tableau de bord (une seule requete toutes les 5 s)
+# ---------------------------------------------------------------------------
+def _incident_resume(inc):
+    if inc is None:
+        return None
+    return {
+        "id": inc.pk,
+        "debut": inc.debut,
+        "fin": inc.fin,
+        "duree": inc.duree_lisible,
+        "duree_s": int(inc.duree.total_seconds()),
+        "niveau": inc.niveau,
+        "libelle_niveau": inc.libelle_niveau,
+        "nb_mesures": inc.nb_mesures,
+        "temp_min_obs": inc.temp_min_obs,
+        "temp_max_obs": inc.temp_max_obs,
+        "accuse": inc.est_accuse,
+        "accuse_par": (inc.accuse_par.get_full_name() or inc.accuse_par.get_username())
+        if inc.accuse_par else None,
+        "accuse_le": inc.accuse_le,
+        "nb_commentaires": inc.commentaires.count(),
+    }
 
-        # 4) Construire le message (heure locale de Casablanca)
-        heure = timezone.localtime(mesure.dt).strftime("%H:%M:%S")
-        humidite = f"{mesure.hum:.1f}" if mesure.hum is not None else "?"
-        message = (f"⚠️ Alerte Cold Chain : température = {mesure.temp:.1f} °C "
-                   f"(seuil {seuil:g} °C), humidité = {humidite} %, à {heure}")
 
-        # 5) E-mail Gmail. Le try/except protege le reste :
-        #    si Gmail echoue, Telegram part quand meme et l'ESP recoit 201.
-        try:
-            if not settings.ALERT_EMAIL_TO:
-                raise ValueError("ALERT_EMAIL_TO est vide dans .env")
-            send_mail(
-                subject="⚠️ Alerte Cold Chain : température trop haute",
-                message=message,
-                from_email=settings.DEFAULT_FROM_EMAIL,
-                recipient_list=[settings.ALERT_EMAIL_TO],
-                fail_silently=False,
-            )
-            print("[ALERTE] Gmail envoyé", flush=True)
-        except Exception as e:
-            print(f"[ALERTE] ERREUR Gmail : {e}", flush=True)
+@api_view(['GET'])
+def etat(request):
+    try:
+        n = min(max(int(request.GET.get("n", 60)), 1), 500)
+    except ValueError:
+        n = 60
+    # Verification "capteur hors ligne" a chaque rafraichissement du tableau de bord
+    try:
+        services.verifier_hors_ligne()
+    except Exception:  # pragma: no cover - ne jamais casser le tableau de bord
+        services.log.exception("Erreur verification hors ligne")
 
-        # 6) Message Telegram, dans un try/except separe
-        try:
-            if not settings.TELEGRAM_TOKEN or not settings.TELEGRAM_CHAT_ID:
-                raise ValueError("TELEGRAM_TOKEN ou TELEGRAM_CHAT_ID vide dans .env")
-            bot = telebot.TeleBot(settings.TELEGRAM_TOKEN)
-            bot.send_message(settings.TELEGRAM_CHAT_ID, message)
-            print("[ALERTE] Telegram envoyé", flush=True)
-        except Exception as e:
-            print(f"[ALERTE] ERREUR Telegram : {e}", flush=True)
+    conf = Configuration.get()
+    dernieres = list(Dht11.objects.order_by("-pk")[:n])
+    age = services.age_derniere_mesure()
+    ouvert = Incident.objects.filter(fin__isnull=True).select_related("accuse_par").first()
+    dernier_clos = Incident.objects.filter(fin__isnull=False).order_by("-fin").first()
+    user = request.user
+    return Response({
+        "maintenant": timezone.now(),
+        "config": {
+            "temp_min": conf.temp_min, "temp_max": conf.temp_max,
+            "seuil_op1": conf.seuil_op1, "seuil_op2": conf.seuil_op2,
+            "seuil_op3": conf.seuil_op3, "hors_ligne_apres_s": conf.hors_ligne_apres_s,
+        },
+        "capteur": {
+            "en_ligne": age is not None and age <= conf.hors_ligne_apres_s,
+            "derniere_mesure_il_y_a_s": age,
+        },
+        "derniere": DHT11serialize(dernieres[0]).data if dernieres else None,
+        "mesures": DHT11serialize(list(reversed(dernieres)), many=True).data,
+        "incident": _incident_resume(ouvert),
+        "dernier_incident_clos": _incident_resume(dernier_clos),
+        "stats_24h": services.statistiques(24),
+        "utilisateur": {
+            "connecte": user.is_authenticated,
+            "nom": (user.get_full_name() or user.get_username()) if user.is_authenticated
+            else None,
+            "peut_agir": services.peut_agir(user),
+        },
+    })
+
+
+@api_view(['GET'])
+def stats(request):
+    try:
+        heures = min(max(int(request.GET.get("heures", 24)), 1), 24 * 365)
+    except ValueError:
+        heures = 24
+    return Response(services.statistiques(heures))
+
+
+# ---------------------------------------------------------------------------
+# Journal des incidents
+# ---------------------------------------------------------------------------
+@api_view(['GET'])
+def incidents(request):
+    qs = Incident.objects.select_related("accuse_par")
+    statut = request.GET.get("statut")
+    if statut == "ouverts":
+        qs = qs.filter(fin__isnull=True)
+    elif statut == "clos":
+        qs = qs.filter(fin__isnull=False)
+    return Response({"incidents": IncidentSerializer(qs[:200], many=True).data})
+
+
+@api_view(['GET'])
+def incident_detail(request, pk):
+    inc = get_object_or_404(Incident, pk=pk)
+    return Response(IncidentDetailSerializer(inc).data)
+
+
+def _refus_si_non_autorise(request):
+    if not request.user.is_authenticated:
+        return Response({"erreur": "Connexion requise (/connexion/)."},
+                        status=status.HTTP_401_UNAUTHORIZED)
+    if not services.peut_agir(request.user):
+        return Response({"erreur": "Reserve aux operateurs et a l'administrateur."},
+                        status=status.HTTP_403_FORBIDDEN)
+    return None
+
+
+@api_view(['POST'])
+def incident_accuser(request, pk):
+    refus = _refus_si_non_autorise(request)
+    if refus:
+        return refus
+    inc = get_object_or_404(Incident, pk=pk)
+    try:
+        inc = services.accuser_reception(inc, request.user)
+    except services.DejaAccuse as e:
+        return Response({"erreur": "Accuse de reception deja fait (une seule fois par incident).",
+                         "incident": IncidentSerializer(e.incident).data},
+                        status=status.HTTP_409_CONFLICT)
+    return Response(IncidentSerializer(inc).data)
+
+
+@api_view(['POST'])
+def incident_commenter(request, pk):
+    refus = _refus_si_non_autorise(request)
+    if refus:
+        return refus
+    inc = get_object_or_404(Incident, pk=pk)
+    try:
+        com = services.ajouter_commentaire(inc, request.user, request.data.get("texte", ""))
+    except ValueError as e:
+        return Response({"erreur": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response(CommentaireSerializer(com).data, status=status.HTTP_201_CREATED)

@@ -1,11 +1,215 @@
+"""
+Pages HTML du projet Cold Chain.
+
+/                       tableau de bord (JavaScript : interroge /api/etat/ toutes les 5 s)
+/journal/               journal des incidents
+/journal/<id>/          detail : accuse de reception (une fois) + commentaires des operateurs
+/connexion/             connexion des operateurs / de l'administrateur
+/export/mesures.csv     export des mesures (Excel)
+/export/incidents.csv   export du journal (Excel)
+/telegram/webhook/      bouton "J'ai vu" des alertes Telegram
+"""
+import csv
+import json
+import logging
+
 from django.conf import settings
-from django.shortcuts import render
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.core.paginator import Paginator
+from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt, ensure_csrf_cookie
+from django.views.decorators.http import require_POST
+
+from . import services
+from .models import Configuration, Dht11, Incident, Operateur
+
+log = logging.getLogger("DHT")
 
 
-# Page "tableau de bord" (http://IP_DU_PC:8000/).
-# Elle ne lit pas la base elle-meme : le JavaScript de la page interroge
-# /api/get toutes les 5 secondes et affiche la derniere mesure.
+@ensure_csrf_cookie   # le bouton "Accuser reception" du tableau de bord envoie un POST
 def dashboard(request):
     return render(request, "dashboard.html", {
-        "seuil": settings.ALERT_THRESHOLD,
+        "conf": Configuration.get(),
+        "peut_agir": services.peut_agir(request.user),
     })
+
+
+# ---------------------------------------------------------------------------
+# Journal des incidents
+# ---------------------------------------------------------------------------
+def journal(request):
+    qs = Incident.objects.select_related("accuse_par").prefetch_related("commentaires")
+    filtre = request.GET.get("statut", "")
+    if filtre == "ouverts":
+        qs = qs.filter(fin__isnull=True)
+    elif filtre == "clos":
+        qs = qs.filter(fin__isnull=False)
+    elif filtre == "non_accuses":
+        qs = qs.filter(accuse_le__isnull=True)
+    page = Paginator(qs, 20).get_page(request.GET.get("page"))
+    return render(request, "journal.html", {
+        "page": page,
+        "filtre": filtre,
+        "conf": Configuration.get(),
+        "peut_agir": services.peut_agir(request.user),
+        "stats": services.statistiques(24 * 7),
+    })
+
+
+def _chronologie(inc, commentaires, notifications):
+    """Tous les evenements de l'incident, dans l'ordre : debut, alertes, prise en
+    charge, commentaires, fin. Sert a la frise de la page de detail."""
+    def nom(u):
+        return (u.get_full_name() or u.get_username()) if u else "?"
+
+    evts = [(inc.debut, "🚨", "rouge", "Début de l'incident",
+             f"Première mesure hors plage ({inc.temp_max_obs} °C max observée)")]
+    vus = set()
+    for n in notifications:
+        if n.type == "alerte" and n.niveau not in vus:
+            vus.add(n.niveau)
+            evts.append((n.cree_le, "📣", "orange", f"Escalade niveau {n.niveau}",
+                         f"Opérateur {n.niveau} prévenu ({n.get_canal_display()})"))
+    if inc.accuse_le:
+        evts.append((inc.accuse_le, "✋", "vert", "Accusé de réception",
+                     f"Pris en charge par {nom(inc.accuse_par)}"))
+    for c in commentaires:
+        evts.append((c.cree_le, "💬", "bleu", f"Commentaire de {nom(c.auteur)}", c.texte))
+    if inc.fin:
+        evts.append((inc.fin, "✅", "vert", "Retour à la normale",
+                     f"Durée totale : {inc.duree_lisible}"))
+    evts.sort(key=lambda e: e[0])
+    return [{"quand": q, "icone": i, "couleur": c, "titre": t, "texte": x}
+            for q, i, c, t, x in evts]
+
+
+def journal_detail(request, pk):
+    inc = get_object_or_404(Incident.objects.select_related("accuse_par"), pk=pk)
+    peut = services.peut_agir(request.user)
+
+    if request.method == "POST":
+        if not request.user.is_authenticated:
+            return redirect(f"{settings.LOGIN_URL}?next={request.path}")
+        if not peut:
+            return HttpResponseForbidden("Reserve aux operateurs et a l'administrateur.")
+        action = request.POST.get("action")
+        if action == "accuser":
+            try:
+                services.accuser_reception(inc, request.user)
+                messages.success(request, "Accuse de reception enregistre.")
+            except services.DejaAccuse:
+                messages.warning(request, "Cet incident a deja ete pris en charge "
+                                          "(un seul accuse de reception par incident).")
+        elif action == "commenter":
+            try:
+                services.ajouter_commentaire(inc, request.user, request.POST.get("texte"))
+                messages.success(request, "Commentaire ajoute au journal.")
+            except ValueError as e:
+                messages.error(request, str(e))
+        return redirect("journal_detail", pk=inc.pk)   # evite le double envoi (F5)
+
+    mesures = Dht11.objects.filter(dt__gte=inc.debut)
+    if inc.fin:
+        mesures = mesures.filter(dt__lte=inc.fin)
+    commentaires = list(inc.commentaires.select_related("auteur"))
+    notifications = list(inc.notifications.all()[:50])
+    return render(request, "journal_detail.html", {
+        "inc": inc,
+        "mesures": mesures.order_by("pk")[:300],
+        "commentaires": commentaires,
+        "notifications": notifications,
+        "chronologie": _chronologie(inc, commentaires, notifications),
+        "peut_agir": peut,
+        "conf": Configuration.get(),
+    })
+
+
+# ---------------------------------------------------------------------------
+# Exports CSV (ouvrables dans Excel : separateur ";" et accents UTF-8)
+# ---------------------------------------------------------------------------
+def _csv(nom_fichier):
+    reponse = HttpResponse(content_type="text/csv; charset=utf-8")
+    reponse["Content-Disposition"] = f'attachment; filename="{nom_fichier}"'
+    reponse.write("﻿")   # BOM : Excel reconnait l'UTF-8
+    return reponse, csv.writer(reponse, delimiter=";")
+
+
+def _date(dt):
+    return timezone.localtime(dt).strftime("%d/%m/%Y %H:%M:%S") if dt else ""
+
+
+@login_required
+def export_mesures(request):
+    reponse, w = _csv(f"mesures_{timezone.localdate():%Y%m%d}.csv")
+    w.writerow(["id", "date", "temperature (°C)", "humidite (%)", "incident", "compteur",
+                "op1", "op2", "op3"])
+    for m in Dht11.objects.order_by("pk").iterator():
+        w.writerow([m.pk, _date(m.dt), m.temp, m.hum, int(m.incident), m.compteur,
+                    int(m.op1), int(m.op2), int(m.op3)])
+    return reponse
+
+
+@login_required
+def export_incidents(request):
+    reponse, w = _csv(f"journal_incidents_{timezone.localdate():%Y%m%d}.csv")
+    w.writerow(["incident", "debut", "fin", "duree", "niveau atteint", "mesures hors plage",
+                "temp. mini", "temp. maxi", "accuse par", "accuse le", "commentaires"])
+    for inc in Incident.objects.order_by("debut").select_related("accuse_par") \
+            .prefetch_related("commentaires__auteur"):
+        commentaires = " | ".join(
+            f"{c.auteur.get_full_name() or c.auteur if c.auteur else '?'} : {c.texte}"
+            for c in inc.commentaires.all())
+        w.writerow([inc.pk, _date(inc.debut), _date(inc.fin) or "en cours", inc.duree_lisible,
+                    inc.libelle_niveau, inc.nb_mesures, inc.temp_min_obs, inc.temp_max_obs,
+                    (inc.accuse_par.get_full_name() or inc.accuse_par.get_username())
+                    if inc.accuse_par else "", _date(inc.accuse_le), commentaires])
+    return reponse
+
+
+# ---------------------------------------------------------------------------
+# Telegram : bouton "J'ai vu" et commande /start (affiche le chat_id)
+# ---------------------------------------------------------------------------
+def _repondre_telegram(methode, **params):
+    try:
+        import telebot
+        bot = telebot.TeleBot(settings.TELEGRAM_TOKEN)
+        getattr(bot, methode)(**params)
+    except Exception as e:
+        log.warning("Reponse Telegram impossible : %s", e)
+
+
+@csrf_exempt
+@require_POST
+def telegram_webhook(request):
+    secret = settings.TELEGRAM_WEBHOOK_SECRET
+    if not secret or request.headers.get("X-Telegram-Bot-Api-Secret-Token") != secret:
+        return HttpResponseForbidden("secret invalide")
+    try:
+        update = json.loads(request.body or b"{}")
+    except ValueError:
+        return JsonResponse({"ok": False}, status=400)
+
+    # 1) Clic sur "J'ai vu" -> accuse de reception
+    cb = update.get("callback_query")
+    if cb:
+        chat_id = str(cb.get("from", {}).get("id", ""))
+        texte = services.accuse_depuis_telegram(chat_id, cb.get("data", ""))
+        _repondre_telegram("answer_callback_query", callback_query_id=cb.get("id"),
+                           text=texte, show_alert=True)
+        return JsonResponse({"ok": True})
+
+    # 2) Message /start ou /id -> on donne son chat_id a l'operateur
+    msg = update.get("message") or {}
+    texte = (msg.get("text") or "").strip().lower()
+    chat_id = str(msg.get("chat", {}).get("id", ""))
+    if chat_id and texte in ("/start", "/id"):
+        op = Operateur.objects.filter(telegram_chat_id=chat_id, actif=True).first()
+        reponse = (f"Bonjour {op.nom_complet} : vous recevez les alertes de niveau "
+                   f"{op.niveau}." if op else
+                   f"Votre chat_id est {chat_id}. Donnez-le à l'administrateur pour "
+                   f"recevoir les alertes Cold Chain.")
+        _repondre_telegram("send_message", chat_id=chat_id, text=reponse)
+    return JsonResponse({"ok": True})

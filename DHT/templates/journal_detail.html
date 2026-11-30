@@ -1,0 +1,150 @@
+{% extends "base.html" %}
+{% block titre %}Incident n°{{ inc.pk }}{% endblock %}
+
+{% block style %}
+<style>
+  .grille { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0 4px; }
+  .grille div { background: var(--tuile); border: 1px solid var(--bord); border-radius: 10px; padding: 10px 12px; }
+  .grille span { display: block; color: var(--gris); font-size: .8rem; }
+  .grille b { font-variant-numeric: tabular-nums; }
+  .deux { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .commentaire { background: var(--tuile); border: 1px solid var(--bord); border-radius: 10px;
+                 padding: 10px 12px; margin-bottom: 8px; }
+  .commentaire .petit { margin-bottom: 4px; }
+  .commentaire p { margin: 0; white-space: pre-wrap; }
+  textarea { min-height: 90px; resize: vertical; margin-bottom: 8px; }
+  .frise { list-style: none; margin: 0; padding: 0 0 0 6px; position: relative; }
+  .frise::before { content: ""; position: absolute; left: 21px; top: 6px; bottom: 6px; width: 2px; background: var(--bord); }
+  .frise li { position: relative; display: grid; grid-template-columns: 34px 1fr; gap: 12px; padding: 8px 0;
+              animation: monte .45s cubic-bezier(.2,.8,.2,1) both; }
+  .frise li:nth-child(2) { animation-delay: .06s; } .frise li:nth-child(3) { animation-delay: .12s; }
+  .frise li:nth-child(4) { animation-delay: .18s; } .frise li:nth-child(n+5) { animation-delay: .24s; }
+  .frise .pastille { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
+                     background: var(--tuile); border: 2px solid var(--bord); z-index: 1; font-size: .95rem; }
+  .frise .rouge { border-color: var(--rouge); } .frise .orange { border-color: var(--orange); }
+  .frise .vert { border-color: var(--vert); } .frise .bleu { border-color: var(--bleu); }
+  .frise b { display: block; } .frise p { margin: 2px 0 0; color: var(--gris); font-size: .9rem; white-space: pre-wrap; }
+  .grille div { transition: transform .2s; } .grille div:hover { transform: translateY(-2px); }
+  @media (max-width: 760px) { .grille { grid-template-columns: 1fr 1fr; } .deux { grid-template-columns: 1fr; } }
+</style>
+{% endblock %}
+
+{% block contenu %}
+<p><a href="/journal/">← Journal des incidents</a></p>
+
+<section class="carte">
+  <h1>Incident n°{{ inc.pk }}
+    {% if inc.est_ouvert %}<span class="badge b-rouge">en cours</span>{% else %}<span class="badge b-vert">terminé</span>{% endif %}
+    {% if inc.niveau >= 3 %}<span class="badge b-rouge">critique</span>{% elif inc.niveau == 2 %}<span class="badge b-rouge">sévère</span>{% elif inc.niveau == 1 %}<span class="badge b-orange">alerte</span>{% endif %}
+  </h1>
+  <p class="sous-titre">Température hors de la plage normale {{ conf.temp_min|floatformat:"-1" }} – {{ conf.temp_max|floatformat:"-1" }} °C.</p>
+  <div class="grille">
+    <div><span>Début</span><b>{{ inc.debut|date:"d/m/Y H:i:s" }}</b></div>
+    <div><span>Fin</span><b>{% if inc.fin %}{{ inc.fin|date:"d/m/Y H:i:s" }}{% else %}en cours{% endif %}</b></div>
+    <div><span>Durée</span><b>{{ inc.duree_lisible }}</b></div>
+    <div><span>Mesures hors plage</span><b>{{ inc.nb_mesures }} (compteur max {{ inc.compteur_max }})</b></div>
+    <div><span>Température mini</span><b>{{ inc.temp_min_obs|floatformat:1 }} °C</b></div>
+    <div><span>Température maxi</span><b>{{ inc.temp_max_obs|floatformat:1 }} °C</b></div>
+    <div><span>Niveau atteint</span><b>{{ inc.niveau }} – {{ inc.libelle_niveau }}</b></div>
+    <div><span>Notifications</span><b>{{ notifications|length }}</b></div>
+  </div>
+</section>
+
+<section class="carte">
+  <h2>🕒 Chronologie</h2>
+  <ol class="frise">
+    {% for e in chronologie %}
+      <li><span class="pastille {{ e.couleur }}">{{ e.icone }}</span>
+        <div><b>{{ e.titre }}</b><span class="petit">{{ e.quand|date:"d/m/Y à H:i:s" }}</span><p>{{ e.texte }}</p></div></li>
+    {% endfor %}
+    {% if inc.est_ouvert %}
+      <li><span class="pastille rouge"><span class="point vivant" style="color:var(--rouge)"></span></span>
+        <div><b>Incident en cours</b><span class="petit">depuis {{ inc.duree_lisible }}</span></div></li>
+    {% endif %}
+  </ol>
+</section>
+
+<div class="deux">
+  <section class="carte">
+    <h2>✋ Accusé de réception</h2>
+    {% if inc.accuse_par %}
+      <p><span class="badge b-vert">✔ Pris en charge</span></p>
+      <p>Par <b>{{ inc.accuse_par.get_full_name|default:inc.accuse_par.username }}</b>
+        le {{ inc.accuse_le|date:"d/m/Y à H:i:s" }}<br>
+        <span class="petit">Délai de prise en charge : {{ inc.delai_prise_en_charge|default_if_none:"" }}</span></p>
+      <p class="petit">Un seul accusé de réception par incident (règle du cahier des charges).</p>
+    {% elif peut_agir %}
+      <p>Personne n'a encore pris cet incident en charge.</p>
+      <form method="post">{% csrf_token %}
+        <input type="hidden" name="action" value="accuser">
+        <button class="danger" type="submit">✋ J'accuse réception de l'incident</button>
+      </form>
+    {% else %}
+      <p><span class="badge b-orange">à faire</span></p>
+      <p><a class="bouton primaire" href="/connexion/?next={{ request.path|urlencode }}">Se connecter pour accuser réception</a></p>
+    {% endif %}
+  </section>
+
+  <section class="carte">
+    <h2>Commentaires des opérateurs ({{ commentaires|length }})</h2>
+    {% for c in commentaires %}
+      <div class="commentaire">
+        <div class="petit">👤 {{ c.auteur.get_full_name|default:c.auteur.username|default:"compte supprimé" }} – {{ c.cree_le|date:"d/m/Y H:i" }}</div>
+        <p>{{ c.texte }}</p>
+      </div>
+    {% empty %}
+      <p class="petit">Aucun commentaire.</p>
+    {% endfor %}
+    {% if peut_agir %}
+      <form method="post">{% csrf_token %}
+        <input type="hidden" name="action" value="commenter">
+        <label for="texte" class="petit">Ajouter au journal (ex. « Journalisation aujourd'hui à 7 h : porte du frigo ouverte, refermée à 7 h 20 »)</label>
+        <textarea id="texte" name="texte" maxlength="2000" required></textarea>
+        <button class="primaire" type="submit">Ajouter le commentaire</button>
+      </form>
+    {% elif not user.is_authenticated %}
+      <p class="petit"><a href="/connexion/?next={{ request.path|urlencode }}">Connectez-vous</a> pour écrire un commentaire.</p>
+    {% endif %}
+  </section>
+</div>
+
+<section class="carte">
+  <h2>Mesures pendant l'incident</h2>
+  <div class="defile">
+  <table>
+    <thead><tr><th>N°</th><th>Heure</th><th>Température</th><th>Humidité</th><th>Incident</th><th>Compteur</th><th>op1</th><th>op2</th><th>op3</th></tr></thead>
+    <tbody>
+    {% for m in mesures %}
+      <tr class="{% if m.incident %}alerte{% endif %}">
+        <td>{{ m.pk }}</td><td>{{ m.dt|date:"d/m H:i:s" }}</td><td>{{ m.temp|floatformat:1 }} °C</td>
+        <td>{{ m.hum|floatformat:0 }} %</td><td>{{ m.incident|yesno:"1,0" }}</td><td>{{ m.compteur }}</td>
+        <td>{{ m.op1|yesno:"1,0" }}</td><td>{{ m.op2|yesno:"1,0" }}</td><td>{{ m.op3|yesno:"1,0" }}</td>
+      </tr>
+    {% empty %}
+      <tr><td colspan="9">Aucune mesure.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="carte">
+  <h2>Notifications envoyées</h2>
+  <div class="defile">
+  <table>
+    <thead><tr><th>Heure</th><th>Type</th><th>Canal</th><th>Niveau</th><th>Destinataire</th><th>Résultat</th></tr></thead>
+    <tbody>
+    {% for n in notifications %}
+      <tr>
+        <td>{{ n.cree_le|date:"d/m H:i:s" }}</td><td>{{ n.get_type_display }}</td><td>{{ n.get_canal_display }}</td>
+        <td>{{ n.niveau }}</td><td>{{ n.destinataire }}</td>
+        <td>{% if n.succes %}<span class="badge b-vert">envoyé</span>{% else %}<span class="badge b-rouge" title="{{ n.erreur }}">échec</span>{% endif %}</td>
+      </tr>
+    {% empty %}
+      <tr><td colspan="6">Aucune notification.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#3b6fd8">
+<title>{% block titre %}Cold Chain{% endblock %} – Cold Chain Monitoring</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>❄️</text></svg>">
+<style>
+  :root {
+    --fond: #eef2f7; --fond2: #e3ebf7; --carte: rgba(255,255,255,.78); --tuile: #ffffff; --bord: #dde4ee;
+    --texte: #24303d; --gris: #677382; --bleu: #3b6fd8; --bleu2: #6c8ff0; --bleu-fond: #e8effc;
+    --vert: #23946c; --vert-fond: #e2f5ec; --orange: #c97314; --orange-fond: #fdf0df;
+    --rouge: #d63c3c; --rouge-fond: #fdeaea; --ombre: 0 10px 30px rgba(25,45,80,.08);
+    --ombre-forte: 0 16px 40px rgba(25,45,80,.16); --rayon: 18px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fond: #0f1419; --fond2: #141d2a; --carte: rgba(27,33,42,.82); --tuile: #212835; --bord: #2f3947;
+      --texte: #e6eaf0; --gris: #9aa4b1; --bleu: #7aa2f7; --bleu2: #9db8ff; --bleu-fond: #1f2c45;
+      --vert: #52c79b; --vert-fond: #173128; --orange: #f0a85a; --orange-fond: #382a18;
+      --rouge: #f37474; --rouge-fond: #3b1f22; --ombre: 0 10px 30px rgba(0,0,0,.35);
+      --ombre-forte: 0 16px 40px rgba(0,0,0,.5);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; color: var(--texte); font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+         line-height: 1.45; min-height: 100vh;
+         background: radial-gradient(1200px 600px at 10% -10%, var(--fond2), transparent 60%),
+                     radial-gradient(900px 500px at 110% 0%, var(--bleu-fond), transparent 55%), var(--fond);
+         background-attachment: fixed; }
+  a { color: var(--bleu); }
+
+  /* ---------- En-tete flottant ---------- */
+  header { position: sticky; top: 0; z-index: 20; backdrop-filter: saturate(160%) blur(14px);
+           -webkit-backdrop-filter: saturate(160%) blur(14px);
+           background: color-mix(in srgb, var(--tuile) 72%, transparent); border-bottom: 1px solid var(--bord); }
+  .barre { max-width: 1100px; margin: 0 auto; padding: 10px 16px; display: flex; align-items: center;
+           gap: 18px; flex-wrap: wrap; }
+  .logo { font-weight: 800; font-size: 1.1rem; color: var(--texte); text-decoration: none; display: flex;
+          align-items: center; gap: 8px; letter-spacing: .2px; }
+  .logo .flocon { display: inline-block; animation: tourne 12s linear infinite; }
+  @keyframes tourne { to { transform: rotate(360deg); } }
+  nav { display: flex; gap: 4px; flex-wrap: wrap; flex: 1; }
+  nav a { position: relative; text-decoration: none; color: var(--gris); padding: 7px 12px; border-radius: 10px;
+          transition: color .2s, background .2s; }
+  nav a:hover { color: var(--texte); background: var(--bleu-fond); }
+  nav a.actif { color: var(--bleu); background: var(--bleu-fond); font-weight: 600; }
+  .compte { display: flex; gap: 8px; align-items: center; color: var(--gris); font-size: .9rem; }
+  .compte form { margin: 0; }
+  .avatar { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 700;
+            color: #fff; background: linear-gradient(135deg, var(--bleu), var(--bleu2)); font-size: .85rem; }
+
+  main { max-width: 1100px; margin: 0 auto; padding: 22px 16px 40px; }
+
+  /* ---------- Cartes avec apparition en cascade ---------- */
+  .carte { background: var(--carte); backdrop-filter: blur(8px); border: 1px solid var(--bord);
+           border-radius: var(--rayon); padding: 22px; box-shadow: var(--ombre); margin-bottom: 18px;
+           animation: monte .55s cubic-bezier(.2,.8,.2,1) both; }
+  main > .carte:nth-of-type(2), main > *:nth-child(2) .carte { animation-delay: .07s; }
+  main > .carte:nth-of-type(3) { animation-delay: .14s; }
+  main > .carte:nth-of-type(4) { animation-delay: .21s; }
+  main > .carte:nth-of-type(5) { animation-delay: .28s; }
+  @keyframes monte { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+
+  h1 { font-size: 1.55rem; margin: 0 0 4px; letter-spacing: -.2px; }
+  h2 { font-size: 1.08rem; margin: 0 0 14px; display: flex; align-items: center; gap: 8px; }
+  .sous-titre { color: var(--gris); margin: 0 0 16px; }
+
+  /* ---------- Boutons ---------- */
+  button, .bouton { font: inherit; padding: 8px 15px; border-radius: 10px; cursor: pointer;
+                    border: 1px solid var(--bord); background: var(--tuile); color: var(--texte);
+                    text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+                    transition: transform .15s, box-shadow .2s, background .2s, border-color .2s; }
+  button:hover, .bouton:hover { transform: translateY(-1px); box-shadow: var(--ombre); border-color: var(--bleu); }
+  button:active, .bouton:active { transform: translateY(0) scale(.98); }
+  button.primaire, .bouton.primaire { background: linear-gradient(135deg, var(--bleu), var(--bleu2));
+                                      border-color: transparent; color: #fff; }
+  button.danger { background: linear-gradient(135deg, var(--rouge), #ef6a5a); border-color: transparent; color: #fff;
+                  animation: appel 1.6s ease-in-out infinite; }
+  @keyframes appel { 0%,100% { box-shadow: 0 0 0 0 rgba(214,60,60,.45); } 50% { box-shadow: 0 0 0 10px rgba(214,60,60,0); } }
+  button:disabled { opacity: .6; cursor: default; transform: none; animation: none; }
+
+  /* ---------- Tableaux ---------- */
+  table { width: 100%; border-collapse: collapse; background: var(--tuile); border-radius: 12px;
+          overflow: hidden; font-variant-numeric: tabular-nums; }
+  th, td { padding: 9px 8px; border-bottom: 1px solid var(--bord); text-align: center; }
+  th { color: var(--gris); font-weight: 600; font-size: .82rem; text-transform: uppercase; letter-spacing: .4px;
+       background: color-mix(in srgb, var(--fond) 70%, var(--tuile)); }
+  tbody tr { transition: background .2s; }
+  tbody tr:hover { background: var(--bleu-fond); }
+  tr:last-child td { border-bottom: none; }
+  tr.alerte td { background: var(--rouge-fond); color: var(--rouge); font-weight: 600; }
+  tr.nouvelle { animation: flash 1.4s ease-out; }
+  @keyframes flash { from { background: var(--bleu-fond); } to { background: transparent; } }
+  .defile { overflow-x: auto; border-radius: 12px; border: 1px solid var(--bord); }
+
+  /* ---------- Badges, messages, formulaires ---------- */
+  .badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px;
+           font-size: .8rem; font-weight: 700; white-space: nowrap; }
+  .b-vert { background: var(--vert-fond); color: var(--vert); }
+  .b-bleu { background: var(--bleu-fond); color: var(--bleu); }
+  .b-orange { background: var(--orange-fond); color: var(--orange); }
+  .b-rouge { background: var(--rouge-fond); color: var(--rouge); }
+  .b-gris { background: var(--fond); color: var(--gris); }
+  .point { width: 8px; height: 8px; border-radius: 50%; background: currentColor; display: inline-block; }
+  .point.vivant { animation: pouls 1.6s ease-out infinite; }
+  @keyframes pouls { 0% { box-shadow: 0 0 0 0 currentColor; } 70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+  .messages { list-style: none; padding: 0; margin: 0 0 14px; }
+  .messages li { padding: 11px 15px; border-radius: 12px; margin-bottom: 6px; animation: monte .4s both; }
+  .messages .success { background: var(--vert-fond); color: var(--vert); }
+  .messages .warning { background: var(--orange-fond); color: var(--orange); }
+  .messages .error { background: var(--rouge-fond); color: var(--rouge); }
+  .petit { color: var(--gris); font-size: .85rem; }
+  input, textarea, select { font: inherit; padding: 10px 12px; border-radius: 10px; width: 100%;
+                            border: 1px solid var(--bord); background: var(--tuile); color: var(--texte);
+                            transition: border-color .2s, box-shadow .2s; }
+  input:focus, textarea:focus { outline: none; border-color: var(--bleu); box-shadow: 0 0 0 4px var(--bleu-fond); }
+
+  /* ---------- Notifications ("toasts") ---------- */
+  #toasts { position: fixed; right: 16px; bottom: 16px; z-index: 50; display: flex; flex-direction: column;
+            gap: 10px; max-width: min(380px, calc(100vw - 32px)); }
+  .toast { background: var(--tuile); border: 1px solid var(--bord); border-left: 5px solid var(--bleu);
+           border-radius: 12px; padding: 12px 14px; box-shadow: var(--ombre-forte);
+           animation: entreToast .45s cubic-bezier(.2,.9,.3,1.3) both; font-size: .92rem; }
+  .toast.rouge { border-left-color: var(--rouge); } .toast.vert { border-left-color: var(--vert); }
+  .toast.orange { border-left-color: var(--orange); }
+  .toast.sort { animation: sortToast .35s ease-in forwards; }
+  @keyframes entreToast { from { opacity: 0; transform: translateX(40px) scale(.96); } to { opacity: 1; transform: none; } }
+  @keyframes sortToast { to { opacity: 0; transform: translateX(40px); } }
+
+  footer { text-align: center; color: var(--gris); font-size: .8rem; padding: 0 16px 26px; }
+
+  @media (max-width: 560px) {
+    th, td { padding: 7px 5px; font-size: .84rem; } .carte { padding: 16px; }
+    .barre { gap: 8px; padding: 8px 12px; justify-content: space-between; }
+    nav { order: 3; flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+    nav a { white-space: nowrap; padding: 6px 10px; }
+    .compte .nom-compte { display: none; }
+    .compte .bouton, .compte button { padding: 6px 11px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  }
+</style>
+{% block style %}{% endblock %}
+</head>
+<body>
+<header>
+  <div class="barre">
+    <a class="logo" href="/"><span class="flocon">❄️</span> Cold Chain</a>
+    <nav>
+      <a href="/" class="{% if request.path == '/' %}actif{% endif %}">📊 Tableau de bord</a>
+      <a href="/journal/" class="{% if '/journal/' in request.path %}actif{% endif %}">📋 Journal des incidents</a>
+      <a href="/api/get">🔌 API</a>
+      {% if user.is_staff %}<a href="/admin/">⚙️ Administration</a>{% endif %}
+    </nav>
+    <div class="compte">
+      {% if user.is_authenticated %}
+        <span class="avatar" title="{{ user.get_full_name|default:user.username }}">{{ user.first_name|default:user.username|first|upper }}</span>
+        <span class="nom-compte">{{ user.get_full_name|default:user.username }}{% if user.operateur %} · Op{{ user.operateur.niveau }}{% elif user.is_superuser %} · admin{% endif %}</span>
+        <form method="post" action="/deconnexion/">{% csrf_token %}<button type="submit">Déconnexion</button></form>
+      {% else %}
+        <a class="bouton primaire" href="/connexion/?next={{ request.path|urlencode }}">Connexion</a>
+      {% endif %}
+    </div>
+  </div>
+</header>
+<main>
+  {% if messages %}
+    <ul class="messages">{% for m in messages %}<li class="{{ m.tags }}">{{ m }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% block contenu %}{% endblock %}
+</main>
+<div id="toasts" aria-live="polite"></div>
+<footer>❄️ Cold Chain – ESP8266 + DHT11 · Django REST · alertes Telegram / Gmail · MQTT · GI5</footer>
+<script>
+  // Petite notification animee en bas a droite : toast("texte", "rouge" | "vert" | "orange")
+  window.toast = function (texte, type = "", duree = 6000) {
+    const t = document.createElement("div");
+    t.className = "toast " + type; t.textContent = texte;
+    document.getElementById("toasts").appendChild(t);
+    setTimeout(() => { t.classList.add("sort"); setTimeout(() => t.remove(), 400); }, duree);
+  };
+</script>
+{% block script %}{% endblock %}
+</body>
+</html>

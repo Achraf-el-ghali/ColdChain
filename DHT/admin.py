@@ -12,7 +12,7 @@ from django.urls import reverse
 
 from django.utils import timezone
 
-from .models import (CommandeLed, Commentaire, Configuration, Dht11, Incident,
+from .models import (CommandeLed, Commentaire, Configuration, Dht11, EtatBroker, Incident,
                      Notification, Operateur)
 
 admin.site.site_header = "Cold Chain – Administration"
@@ -149,9 +149,19 @@ class NotificationAdmin(admin.ModelAdmin):
 @admin.register(CommandeLed)
 class CommandeLedAdmin(admin.ModelAdmin):
     list_display = ("cree_le", "carte", "commande", "source", "utilisateur", "envoyee",
-                    "confirmee_le")
+                    "brokers", "relayee_le", "confirmee_le")
     list_filter = ("commande", "source", "envoyee")
     readonly_fields = [f.name for f in CommandeLed._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+
+@admin.register(EtatBroker)
+class EtatBrokerAdmin(admin.ModelAdmin):
+    list_display = ("libelle", "hote", "port", "tls", "connecte", "latence_ms", "nb_messages",
+                    "derniere_activite")
+    readonly_fields = [f.name for f in EtatBroker._meta.fields]
 
     def has_add_permission(self, request):
         return False

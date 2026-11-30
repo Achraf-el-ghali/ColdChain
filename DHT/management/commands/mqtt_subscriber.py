@@ -1,25 +1,42 @@
 """
-Subscriber MQTT : recoit les mesures publiees sur le broker Mosquitto.
+Subscriber MQTT MULTI-BROKERS (et pont vers PythonAnywhere).
 
     python manage.py mqtt_subscriber
+        -> ecoute TOUS les brokers de settings.MQTT_BROKERS en parallele
+           (Mosquitto du PC, HiveMQ public, HiveMQ Cloud si configure)
 
-Topics ecoutes (settings.MQTT_TOPICS_MESURES) :
-    coldchain/<capteur>/mesure   JSON {"temp": 5.2, "hum": 55}           (ce projet)
-    sensors/<capteur>/dht11      JSON {"temperature": 5.2, "humidity": 55} (TP MQTT du prof)
+    python manage.py mqtt_subscriber --relais https://achraf.pythonanywhere.com
+        -> en plus, PONT vers le site en ligne :
+           * chaque mesure MQTT est envoyee en HTTPS sur /api/post du site ;
+           * les commandes LED cliquees sur le site sont publiees sur les brokers ;
+           * l'etat des brokers est affiche sur le tableau de bord en ligne.
+           (PONT_TOKEN identique dans le .env du PC et celui de PythonAnywhere)
 
-Chaque message suit EXACTEMENT le meme chemin qu'une mesure HTTP :
-validation (serializer), enregistrement, algorithme incident / compteur,
-journal et alertes. HTTP et MQTT peuvent donc fonctionner en meme temps.
+    --sans-local : ne pas enregistrer dans la base du PC (pont seulement)
+    --broker local --broker public : n'ecouter que certains brokers
+
+Topics ecoutes sur chaque broker (avec son prefixe eventuel) :
+    coldchain/<carte>/mesure   {"temp": 5.2, "hum": 55}               (ce projet)
+    sensors/<carte>/dht11      {"temperature": 5.2, "humidity": 55}   (TP MQTT du prof)
+    devices/<carte>/state/led  "ON" / "OFF"                           (confirmation LED)
+
+Une mesure recue par plusieurs brokers n'est enregistree qu'une fois (anti-doublon).
 """
 import json
+import os
+import threading
 import time
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import close_old_connections
+from django.utils import timezone
 
 from DHT import services
 from DHT.serializers import DHT11serialize
+
+TOPIC_PING = "coldchain/ping/{nom}"
+FENETRE_DOUBLON_S = 5
 
 
 def convertir(payload: bytes) -> dict:
@@ -41,68 +58,219 @@ def enregistrer_message(topic: str, payload: bytes):
     return mesure
 
 
+class AntiDoublon:
+    """Retient les mesures recues ces dernieres secondes (tous brokers confondus)."""
+
+    def __init__(self, fenetre_s=FENETRE_DOUBLON_S):
+        self.fenetre = fenetre_s
+        self.vus = {}
+        self.verrou = threading.Lock()
+
+    def deja_vu(self, carte: str, payload: bytes, broker: str):
+        """Retourne le nom du broker qui l'a deja apportee, sinon None (et la retient)."""
+        maintenant = time.monotonic()
+        cle = (carte, payload.strip())
+        with self.verrou:
+            self.vus = {k: v for k, v in self.vus.items() if maintenant - v[0] < self.fenetre}
+            if cle in self.vus:
+                return self.vus[cle][1]
+            self.vus[cle] = (maintenant, broker)
+            return None
+
+
 class Command(BaseCommand):
-    help = "Subscriber MQTT : enregistre les mesures publiees sur Mosquitto."
+    help = "Subscriber MQTT multi-brokers (+ pont vers PythonAnywhere avec --relais)."
 
     def add_arguments(self, parser):
-        parser.add_argument("--host", default=settings.MQTT_HOST)
-        parser.add_argument("--port", type=int, default=settings.MQTT_PORT)
+        parser.add_argument("--relais", help="adresse du site en ligne (pont HTTPS)")
+        parser.add_argument("--sans-local", action="store_true",
+                            help="ne pas enregistrer dans la base du PC")
+        parser.add_argument("--broker", action="append",
+                            help="n'ecouter que ce broker (local, public, cloud)")
 
-    def handle(self, *args, **opts):
-        try:
-            import paho.mqtt.client as mqtt
-        except ImportError:
-            raise CommandError("Installez paho-mqtt : pip install -r requirements.txt")
+    # ------------------------------------------------------------------ utilitaires
+    def ecrire(self, texte, style=None):
+        with self.verrou_sortie:
+            self.stdout.write(style(texte) if style else texte)
+
+    def relais_http(self, methode, chemin, **kwargs):
+        import requests
+
+        kwargs.setdefault("timeout", 15)
+        kwargs.setdefault("headers", {})["X-Pont-Token"] = settings.PONT_TOKEN
+        return requests.request(methode, self.relais + chemin, **kwargs)
+
+    # ------------------------------------------------------------------ callbacks
+    def creer_client(self, broker):
+        b = broker
 
         def on_connect(client, userdata, flags, reason_code, properties):
             if reason_code.is_failure:
-                self.stderr.write(f"Erreur MQTT : {reason_code}")
+                services.maj_etat_broker(b, connecte=False, erreur=str(reason_code))
+                self.ecrire(f"[{b['nom']}] refus du broker : {reason_code}", self.style.ERROR)
                 return
-            for topic in settings.MQTT_TOPICS_MESURES + [settings.MQTT_TOPIC_LED_ETAT]:
-                client.subscribe(topic, qos=1)
-            self.stdout.write(self.style.SUCCESS(
-                f"MQTT connecté à {opts['host']}:{opts['port']} – topics : "
-                f"{', '.join(settings.MQTT_TOPICS_MESURES)} (+ etat LED)"))
+            topics = settings.MQTT_TOPICS_MESURES + [settings.MQTT_TOPIC_LED_ETAT,
+                                                     TOPIC_PING.format(nom=b["nom"])]
+            for t in topics:
+                client.subscribe(services.topic_broker(b, t), qos=1)
+            close_old_connections()
+            services.maj_etat_broker(b, connecte=True, derniere_connexion=timezone.now(),
+                                     erreur="")
+            self.connectes.add(b["nom"])
+            prefixe = f" (prefixe {b['prefixe']}/)" if b.get("prefixe") else ""
+            self.ecrire(f"MQTT connecté à {b['libelle']} – {b['hote']}:{b['port']}"
+                        f"{' TLS' if b.get('tls') else ''}{prefixe}", self.style.SUCCESS)
 
         def on_disconnect(client, userdata, flags, reason_code, properties):
-            if reason_code != 0:
-                self.stderr.write(f"MQTT deconnecte ({reason_code}) : reconnexion automatique…")
+            self.connectes.discard(b["nom"])
+            close_old_connections()
+            services.maj_etat_broker(b, connecte=False, erreur=f"deconnecte ({reason_code})")
+            self.ecrire(f"[{b['nom']}] deconnecte ({reason_code}) : reconnexion automatique…",
+                        self.style.WARNING)
 
         def on_message(client, userdata, msg):
             close_old_connections()   # connexion a la base propre pour chaque message
-            if mqtt.topic_matches_sub(settings.MQTT_TOPIC_LED_ETAT, msg.topic):
-                carte = msg.topic.split("/")[1]
-                etat = msg.payload.decode("utf-8", "replace")
-                services.confirmer_etat_led(carte, etat)
-                self.stdout.write(f"[{msg.topic}] LED de {carte} : {etat} (confirme par la carte)")
-                return
+            topic = services.topic_sans_prefixe(b, msg.topic)
+            self.compteurs[b["nom"]] = self.compteurs.get(b["nom"], 0) + 1
             try:
-                m = enregistrer_message(msg.topic, msg.payload)
-                etat = (f"INCIDENT compteur={m.compteur} op1={int(m.op1)} op2={int(m.op2)} "
-                        f"op3={int(m.op3)}" if m.incident else "normal")
-                self.stdout.write(f"[{msg.topic}] mesure n°{m.pk} : {m.temp} °C / {m.hum} % "
-                                  f"-> {etat}")
+                services.maj_etat_broker(b, connecte=True, derniere_activite=timezone.now(),
+                                         nb_messages=self.compteurs[b["nom"]])
+                self.traiter(b, topic, msg.payload)
             except Exception as e:
-                self.stderr.write(f"[{msg.topic}] message ignore : {e}")
+                self.ecrire(f"[{b['nom']}] [{topic}] message ignore : {e}", self.style.ERROR)
 
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="django-coldchain")
-        if settings.MQTT_USERNAME:
-            client.username_pw_set(settings.MQTT_USERNAME, settings.MQTT_PASSWORD)
-        client.on_connect = on_connect
-        client.on_disconnect = on_disconnect
-        client.on_message = on_message
+        client = services.client_mqtt(b, client_id=f"django-coldchain-{b['nom']}-{os.getpid()}")
+        client.on_connect, client.on_disconnect, client.on_message = (
+            on_connect, on_disconnect, on_message)
         client.reconnect_delay_set(min_delay=1, max_delay=30)
+        return client
+
+    def traiter(self, b, topic, payload):
+        import paho.mqtt.client as mqtt
+
+        if topic == TOPIC_PING.format(nom=b["nom"]):                 # mesure de latence
+            envoi = self.pings.pop(b["nom"], None)
+            if envoi is not None:
+                services.maj_etat_broker(b, latence_ms=round((time.monotonic() - envoi) * 1000, 1))
+            return
+        carte = topic.split("/")[1] if topic.count("/") >= 2 else "?"
+        if mqtt.topic_matches_sub(settings.MQTT_TOPIC_LED_ETAT, topic):  # confirmation LED
+            etat = payload.decode("utf-8", "replace")
+            services.confirmer_etat_led(carte, etat)
+            self.ecrire(f"[{b['nom']}] LED de {carte} : {etat} (confirme par la carte)")
+            return
+        source = self.anti_doublon.deja_vu(carte, payload, b["nom"])
+        if source:
+            self.ecrire(f"[{b['nom']}] [{topic}] doublon ignore (deja recu via {source})")
+            return
+        if not self.sans_local:
+            m = enregistrer_message(topic, payload)
+            etat = (f"INCIDENT compteur={m.compteur} op1={int(m.op1)} op2={int(m.op2)} "
+                    f"op3={int(m.op3)}" if m.incident else "normal")
+            self.ecrire(f"[{b['nom']}] [{topic}] mesure n°{m.pk} : {m.temp} °C / {m.hum} % "
+                        f"-> {etat}")
+        if self.relais:
+            rep = self.relais_http("POST", "/api/post", json=convertir(payload))
+            self.ecrire(f"[{b['nom']}] -> relais {self.relais} : HTTP {rep.status_code}")
+
+    # ------------------------------------------------------------------ taches periodiques
+    def pinger(self):
+        for b in self.brokers:
+            if b["nom"] in self.connectes:
+                self.pings[b["nom"]] = time.monotonic()
+                self.clients[b["nom"]].publish(
+                    services.topic_broker(b, TOPIC_PING.format(nom=b["nom"])), "ping", qos=0)
+
+    def relayer_commandes_led(self):
         try:
-            client.connect(opts["host"], opts["port"], keepalive=60)
-        except OSError as e:
-            raise CommandError(f"Broker MQTT injoignable ({opts['host']}:{opts['port']}) : {e}. "
-                               f"Mosquitto est-il demarre ? (net start mosquitto)")
-        client.loop_start()
+            commandes = self.relais_http("GET", "/api/pont/commandes/").json().get("commandes", [])
+        except Exception as e:
+            self.ecrire(f"[pont] site injoignable : {e}", self.style.WARNING)
+            return
+        for c in commandes:
+            topic = settings.MQTT_TOPIC_LED_FMT.format(carte=c["carte"])
+            resultats = []
+            for b in self.brokers:
+                ok = False
+                if b["nom"] in self.connectes:
+                    info = self.clients[b["nom"]].publish(services.topic_broker(b, topic),
+                                                          c["commande"], qos=1, retain=True)
+                    try:
+                        info.wait_for_publish(timeout=5)
+                        ok = info.is_published()
+                    except (RuntimeError, ValueError):
+                        ok = False
+                resultats.append(f"{b['nom']} {'OK' if ok else 'echec'}")
+            texte = ", ".join(resultats)
+            self.relais_http("POST", f"/api/pont/commandes/{c['id']}/relayee/",
+                             json={"brokers": texte})
+            self.ecrire(f"[pont] LED {c['commande']} du site publiee : {texte}",
+                        self.style.SUCCESS)
+
+    def envoyer_etat_brokers(self):
+        from DHT.models import EtatBroker
+
+        noms = [b["nom"] for b in self.brokers]
+        donnees = [{"nom": e.nom, "libelle": e.libelle, "hote": e.hote, "port": e.port,
+                    "tls": e.tls, "connecte": e.connecte, "nb_messages": e.nb_messages,
+                    "latence_ms": e.latence_ms, "erreur": e.erreur,
+                    "derniere_activite": e.derniere_activite.isoformat()
+                    if e.derniere_activite else None,
+                    "derniere_connexion": e.derniere_connexion.isoformat()
+                    if e.derniere_connexion else None}
+                   for e in EtatBroker.objects.filter(nom__in=noms)]
+        try:
+            self.relais_http("POST", "/api/pont/brokers/", json={"brokers": donnees})
+        except Exception as e:
+            self.ecrire(f"[pont] etat des brokers non envoye : {e}", self.style.WARNING)
+
+    # ------------------------------------------------------------------ programme
+    def handle(self, *args, **opts):
+        try:
+            import paho.mqtt.client  # noqa: F401
+        except ImportError:
+            raise CommandError("Installez paho-mqtt : pip install -r requirements.txt")
+
+        self.verrou_sortie = threading.Lock()
+        self.relais = (opts.get("relais") or "").rstrip("/")
+        self.sans_local = opts["sans_local"]
+        if self.relais and not settings.PONT_TOKEN:
+            raise CommandError("PONT_TOKEN est vide dans .env (le meme que sur le site en ligne).")
+        if self.sans_local and not self.relais:
+            raise CommandError("--sans-local n'a de sens qu'avec --relais.")
+        choix = opts.get("broker")
+        self.brokers = [b for b in settings.MQTT_BROKERS if not choix or b["nom"] in choix]
+        if not self.brokers:
+            raise CommandError(f"Aucun broker : {choix}. Disponibles : "
+                               f"{[b['nom'] for b in settings.MQTT_BROKERS]}")
+
+        self.anti_doublon = AntiDoublon()
+        self.connectes, self.compteurs, self.pings, self.clients = set(), {}, {}, {}
+        self.ecrire(f"Brokers : {', '.join(b['libelle'] for b in self.brokers)}"
+                    + (f" | pont vers {self.relais}" if self.relais else ""))
+        for b in self.brokers:
+            client = self.creer_client(b)
+            self.clients[b["nom"]] = client
+            services.maj_etat_broker(b, connecte=False, erreur="connexion en cours")
+            client.connect_async(b["hote"], b["port"], keepalive=60)   # n'attend pas : multi-brokers
+            client.loop_start()
+
+        tic = 0
         try:
             while True:
                 time.sleep(1)
+                tic += 1
+                close_old_connections()
+                if tic % 15 == 0:
+                    self.pinger()
+                if self.relais and tic % 3 == 0:
+                    self.relayer_commandes_led()
+                if self.relais and tic % 15 == 2:
+                    self.envoyer_etat_brokers()
         except KeyboardInterrupt:
-            self.stdout.write("Arret du subscriber.")
+            self.ecrire("Arret du subscriber.")
         finally:
-            client.loop_stop()
-            client.disconnect()
+            for b in self.brokers:
+                self.clients[b["nom"]].loop_stop()
+                self.clients[b["nom"]].disconnect()
+                services.maj_etat_broker(b, connecte=False, erreur="subscriber arrete")

@@ -274,6 +274,10 @@ class CommandeLed(models.Model):
     envoyee = models.BooleanField("publiee sur le broker", default=False)
     erreur = models.TextField(blank=True)
     confirmee_le = models.DateTimeField("etat confirme par la carte le", null=True, blank=True)
+    brokers = models.CharField("resultat par broker", max_length=200, blank=True,
+                               help_text="ex. local OK, public OK, cloud echec")
+    relayee_le = models.DateTimeField("relayee par le pont le", null=True, blank=True,
+                                      help_text="PythonAnywhere : publiee par le pont du PC")
     cree_le = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -283,3 +287,28 @@ class CommandeLed(models.Model):
 
     def __str__(self):
         return f"LED {self.commande} -> {self.carte} ({self.get_source_display()})"
+
+
+class EtatBroker(models.Model):
+    """Supervision : un broker MQTT vu par le subscriber (ou par le pont)."""
+
+    nom = models.CharField(max_length=20, unique=True)
+    libelle = models.CharField(max_length=60)
+    hote = models.CharField(max_length=120)
+    port = models.PositiveIntegerField()
+    tls = models.BooleanField(default=False)
+    connecte = models.BooleanField(default=False)
+    derniere_connexion = models.DateTimeField(null=True, blank=True)
+    derniere_activite = models.DateTimeField(null=True, blank=True)
+    nb_messages = models.PositiveIntegerField(default=0)
+    latence_ms = models.FloatField("latence aller-retour (ms)", null=True, blank=True)
+    erreur = models.CharField(max_length=300, blank=True)
+    maj_le = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["pk"]
+        verbose_name = "etat d'un broker MQTT"
+        verbose_name_plural = "etat des brokers MQTT"
+
+    def __str__(self):
+        return f"{self.libelle} ({self.hote}:{self.port})"

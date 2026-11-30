@@ -110,9 +110,11 @@ def etat(request):
         "dernier_incident_clos": _incident_resume(dernier_clos),
         "stats_24h": services.statistiques(24),
         "led": services.etat_led(),
+        "brokers": services.etat_brokers(),
         "mqtt": {"broker": f"{settings.MQTT_HOST}:{settings.MQTT_PORT}",
                  "topic_led": settings.MQTT_TOPIC_LED_FMT.format(carte=settings.MQTT_CARTE),
-                 "connexion_requise": settings.LED_CONNEXION_REQUISE},
+                 "connexion_requise": settings.LED_CONNEXION_REQUISE,
+                 "actif": settings.MQTT_ACTIF},
         "utilisateur": {
             "connecte": user.is_authenticated,
             "nom": (user.get_full_name() or user.get_username()) if user.is_authenticated
@@ -205,12 +207,18 @@ def _commande_led(request, commande, source):
         cmd = services.publier_led(commande, source=source, user=request.user)
     except ValueError as e:
         return Response({"status": "error", "erreur": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+    if not cmd.envoyee and not settings.MQTT_ACTIF:
+        # PythonAnywhere : la commande sera publiee par le pont MQTT du PC
+        return Response({"status": "en_attente", "cmd": cmd.commande, "carte": cmd.carte,
+                         "message": "Commande transmise au pont MQTT du PC."},
+                        status=status.HTTP_202_ACCEPTED)
     if not cmd.envoyee:
         return Response({"status": "error", "cmd": cmd.commande,
                          "erreur": f"{cmd.erreur}. Mosquitto est-il demarre ?"},
                         status=status.HTTP_503_SERVICE_UNAVAILABLE)
     return Response({"status": "ok", "cmd": cmd.commande, "carte": cmd.carte,
-                     "topic": settings.MQTT_TOPIC_LED_FMT.format(carte=cmd.carte)})
+                     "topic": settings.MQTT_TOPIC_LED_FMT.format(carte=cmd.carte),
+                     "brokers": cmd.brokers})
 
 
 @api_view(['GET', 'POST'])
@@ -250,3 +258,70 @@ def incident_archiver(request, pk):
     except ValueError as e:
         return Response({"erreur": str(e)}, status=status.HTTP_409_CONFLICT)
     return Response(IncidentSerializer(inc).data)
+
+
+# ---------------------------------------------------------------------------
+# Supervision des brokers MQTT et pont PC -> PythonAnywhere
+#   GET  /api/brokers/                          etat de chaque broker
+#   GET  /api/pont/commandes/                   (pont) commandes LED en attente
+#   POST /api/pont/commandes/<id>/relayee/      (pont) commande publiee sur les brokers
+#   POST /api/pont/brokers/                     (pont) etat des brokers vu du PC
+# Les routes du pont exigent l'en-tete  X-Pont-Token: <PONT_TOKEN du .env>
+# ---------------------------------------------------------------------------
+@api_view(['GET'])
+def brokers(request):
+    return Response({"mqtt_actif": settings.MQTT_ACTIF, "brokers": services.etat_brokers()})
+
+
+def _pont_autorise(request):
+    import hmac
+
+    jeton = request.headers.get("X-Pont-Token", "")
+    return bool(settings.PONT_TOKEN) and hmac.compare_digest(jeton, settings.PONT_TOKEN)
+
+
+def _refus_pont():
+    return Response({"erreur": "Jeton du pont invalide (PONT_TOKEN)."},
+                    status=status.HTTP_403_FORBIDDEN)
+
+
+@api_view(['GET'])
+def pont_commandes(request):
+    if not _pont_autorise(request):
+        return _refus_pont()
+    return Response({"commandes": [
+        {"id": c.pk, "carte": c.carte, "commande": c.commande, "cree_le": c.cree_le}
+        for c in services.commandes_en_attente()]})
+
+
+@api_view(['POST'])
+def pont_commande_relayee(request, pk):
+    if not _pont_autorise(request):
+        return _refus_pont()
+    ok = services.marquer_relayee(pk, str(request.data.get("brokers", "")))
+    return Response({"ok": ok}, status=status.HTTP_200_OK if ok else status.HTTP_409_CONFLICT)
+
+
+@api_view(['POST'])
+def pont_brokers(request):
+    if not _pont_autorise(request):
+        return _refus_pont()
+    from django.utils.dateparse import parse_datetime
+
+    n = 0
+    for b in request.data.get("brokers", []):
+        try:
+            champs = {"connecte": bool(b.get("connecte")),
+                      "nb_messages": int(b.get("nb_messages") or 0),
+                      "latence_ms": float(b["latence_ms"]) if b.get("latence_ms") is not None
+                      else None}
+            champs["erreur"] = (b.get("erreur") or "")[:300]
+            for cle in ("derniere_activite", "derniere_connexion"):
+                champs[cle] = parse_datetime(b[cle]) if b.get(cle) else None
+            services.maj_etat_broker({"nom": b["nom"], "libelle": b.get("libelle", b["nom"]),
+                                      "hote": b["hote"], "port": int(b["port"]),
+                                      "tls": bool(b.get("tls"))}, **champs)
+            n += 1
+        except (KeyError, TypeError, ValueError):
+            continue
+    return Response({"ok": True, "brokers_mis_a_jour": n})

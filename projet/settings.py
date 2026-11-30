@@ -225,6 +225,50 @@ MQTT_TOPIC_LED_ETAT = "devices/+/state/led"
 LED_CONNEXION_REQUISE = (os.getenv("LED_CONNEXION_REQUISE", "False").lower()
                          in ("1", "true", "oui", "yes"))
 
+
+def _env_bool(nom, defaut):
+    valeur = os.getenv(nom)
+    if valeur is None or valeur.strip() == "":
+        return defaut
+    return valeur.strip().lower() in ("1", "true", "oui", "yes")
+
+
+# =====================================================================
+# ARCHITECTURE MULTI-BROKERS
+#   1) "local"  : Mosquitto sur le PC (TP, reseau local, faible latence)
+#   2) "public" : broker.hivemq.com (Internet, sans compte) - topics prefixes
+#                 pour ne pas croiser les autres etudiants ; donnees publiques !
+#   3) "cloud"  : HiveMQ Cloud (Internet, TLS + identifiants) - si configure
+# Le subscriber ecoute tous les brokers, la LED est publiee sur tous.
+# =====================================================================
+# Sur PythonAnywhere (compte gratuit) les connexions MQTT sont impossibles :
+# MQTT est desactive automatiquement et le "pont" du PC prend le relais.
+MQTT_ACTIF = _env_bool("MQTT_ACTIF", not os.getenv("PYTHONANYWHERE_DOMAIN"))
+
+MQTT_BROKERS = [{
+    "nom": "local", "libelle": "Mosquitto (PC)", "hote": MQTT_HOST, "port": MQTT_PORT,
+    "tls": False, "utilisateur": MQTT_USERNAME, "mot_de_passe": MQTT_PASSWORD, "prefixe": "",
+}]
+if _env_bool("MQTT_PUBLIC_ACTIF", True):
+    MQTT_BROKERS.append({
+        "nom": "public", "libelle": "HiveMQ public",
+        "hote": os.getenv("MQTT_PUBLIC_HOTE", "broker.hivemq.com"),
+        "port": _env_int("MQTT_PUBLIC_PORT", 1883), "tls": False,
+        "utilisateur": None, "mot_de_passe": None,
+        "prefixe": os.getenv("MQTT_PUBLIC_PREFIXE", "coldchain-achraf"),
+    })
+if os.getenv("MQTT_CLOUD_HOTE"):
+    MQTT_BROKERS.append({
+        "nom": "cloud", "libelle": "HiveMQ Cloud (TLS)",
+        "hote": os.getenv("MQTT_CLOUD_HOTE"), "port": _env_int("MQTT_CLOUD_PORT", 8883),
+        "tls": True, "utilisateur": os.getenv("MQTT_CLOUD_UTILISATEUR") or None,
+        "mot_de_passe": os.getenv("MQTT_CLOUD_MOT_DE_PASSE") or None,
+        "prefixe": os.getenv("MQTT_CLOUD_PREFIXE", ""),
+    })
+
+# Pont PC -> PythonAnywhere : secret partage (le meme dans les deux .env)
+PONT_TOKEN = os.getenv("PONT_TOKEN", "").strip()
+
 # Comptes : page de connexion du site (operateurs) et redirections
 LOGIN_URL = "/connexion/"
 LOGIN_REDIRECT_URL = "/journal/"

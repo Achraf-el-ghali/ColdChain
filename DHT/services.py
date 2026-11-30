@@ -414,49 +414,86 @@ def statistiques(heures: int = 24, maintenant=None) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 7) LED de la carte (actionneur) par MQTT - TP "Communication MQTT"
-#    topic devices/<carte>/cmd/led, message "ON" ou "OFF"
+# 7) MQTT MULTI-BROKERS : LED de la carte (actionneur) et pont PythonAnywhere
+#    Topics du TP : devices/<carte>/cmd/led ("ON" / "OFF")
+#    Brokers : settings.MQTT_BROKERS (local Mosquitto, HiveMQ public, HiveMQ Cloud)
 # ---------------------------------------------------------------------------
 class MqttIndisponible(Exception):
     pass
 
 
-def mqtt_publier(topic: str, message: str) -> None:
-    """Publie un message sur le broker Mosquitto (QoS 1, retenu : la carte
-    recoit le dernier etat meme si elle se reconnecte apres)."""
+def topic_broker(broker: dict, topic: str) -> str:
+    """Ajoute le prefixe du broker (ex. broker public partage par tous)."""
+    return f"{broker['prefixe']}/{topic}" if broker.get("prefixe") else topic
+
+
+def topic_sans_prefixe(broker: dict, topic: str) -> str:
+    prefixe = broker.get("prefixe")
+    if prefixe and topic.startswith(prefixe + "/"):
+        return topic[len(prefixe) + 1:]
+    return topic
+
+
+def client_mqtt(broker: dict, client_id: Optional[str] = None):
+    """Client paho configure pour un broker (identifiants, TLS)."""
+    import paho.mqtt.client as mqtt
+
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id or "")
+    if broker.get("utilisateur"):
+        client.username_pw_set(broker["utilisateur"], broker.get("mot_de_passe"))
+    if broker.get("tls"):
+        client.tls_set()   # certificats publics du systeme (HiveMQ Cloud)
+    return client
+
+
+def _publier_sur(broker: dict, topic: str, message: str) -> None:
+    """Publie un message retenu (QoS 1) sur UN broker et attend son accuse."""
     try:
-        import paho.mqtt.client as mqtt
+        client = client_mqtt(broker)
     except ImportError as e:
-        raise MqttIndisponible("paho-mqtt n'est pas installe (pip install -r requirements.txt)") \
-            from e
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-    if settings.MQTT_USERNAME:
-        client.username_pw_set(settings.MQTT_USERNAME, settings.MQTT_PASSWORD)
+        raise MqttIndisponible("paho-mqtt n'est pas installe") from e
     try:
-        client.connect(settings.MQTT_HOST, settings.MQTT_PORT, keepalive=10)
+        client.connect(broker["hote"], broker["port"], keepalive=10)
     except OSError as e:
-        raise MqttIndisponible(f"broker MQTT injoignable ({settings.MQTT_HOST}:"
-                               f"{settings.MQTT_PORT}) : {e}") from e
+        raise MqttIndisponible(f"{broker['hote']}:{broker['port']} injoignable ({e})") from e
     client.loop_start()
     try:
-        info = client.publish(topic, message, qos=1, retain=True)
+        info = client.publish(topic_broker(broker, topic), message, qos=1, retain=True)
         try:
-            info.wait_for_publish(timeout=5)   # attend l'accuse de reception du broker (QoS 1)
+            info.wait_for_publish(timeout=5)   # accuse de reception du broker (QoS 1)
         except (RuntimeError, ValueError) as e:
-            raise MqttIndisponible(f"publication MQTT impossible : {e}") from e
+            raise MqttIndisponible(f"publication impossible : {e}") from e
         if not info.is_published():
-            raise MqttIndisponible("le broker n'a pas confirme la publication (5 s)")
+            raise MqttIndisponible("pas d'accuse du broker en 5 s")
     finally:
         client.disconnect()
         client.loop_stop()
+
+
+def mqtt_publier(topic: str, message: str) -> List[tuple]:
+    """Publie sur TOUS les brokers configures. Retourne [(nom, ok, erreur), ...].
+
+    Leve MqttIndisponible seulement si AUCUN broker n'a accepte le message.
+    """
+    resultats = []
+    for broker in settings.MQTT_BROKERS:
+        try:
+            _publier_sur(broker, topic, message)
+            resultats.append((broker["nom"], True, ""))
+        except MqttIndisponible as e:
+            resultats.append((broker["nom"], False, str(e)))
+    if not any(ok for _, ok, _ in resultats):
+        raise MqttIndisponible(" ; ".join(f"{n} : {err}" for n, _, err in resultats))
+    return resultats
 
 
 def publier_led(commande: str, source: str = "dashboard", user=None,
                 carte: Optional[str] = None):
     """Allume ("ON") ou eteint ("OFF") la LED de l'ESP8266 et garde une trace.
 
-    Leve ValueError si la commande est invalide ; une panne du broker est
-    enregistree dans la commande (envoyee=False) et n'interrompt rien.
+    - PC (MQTT actif) : publication sur tous les brokers ;
+    - PythonAnywhere (MQTT impossible) : la commande attend le pont du PC.
+    Leve ValueError si la commande est invalide ; une panne n'interrompt rien.
     """
     from .models import CommandeLed
 
@@ -466,12 +503,20 @@ def publier_led(commande: str, source: str = "dashboard", user=None,
     carte = carte or settings.MQTT_CARTE
     cmd = CommandeLed(carte=carte, commande=commande, source=source,
                       utilisateur=user if getattr(user, "is_authenticated", False) else None)
+    if not settings.MQTT_ACTIF:
+        cmd.erreur = "en attente du pont MQTT du PC"
+        cmd.save()
+        log.info("LED %s en attente du pont (%s)", commande, source)
+        return cmd
     try:
-        mqtt_publier(settings.MQTT_TOPIC_LED_FMT.format(carte=carte), commande)
+        resultats = mqtt_publier(settings.MQTT_TOPIC_LED_FMT.format(carte=carte), commande)
         cmd.envoyee = True
-        log.info("LED %s publiee pour %s (%s)", commande, carte, source)
+        cmd.brokers = ", ".join(f"{n} {'OK' if ok else 'echec'}" for n, ok, _ in resultats)
+        cmd.erreur = " ; ".join(f"{n} : {e}" for n, ok, e in resultats if not ok)[:1000]
+        log.info("LED %s publiee pour %s (%s) : %s", commande, carte, source, cmd.brokers)
     except MqttIndisponible as e:
-        cmd.erreur = str(e)
+        cmd.erreur = str(e)[:1000]
+        cmd.brokers = "aucun broker joignable"
         log.warning("LED %s non envoyee : %s", commande, e)
     cmd.save()
     return cmd
@@ -482,8 +527,8 @@ def confirmer_etat_led(carte: str, etat: str) -> None:
     from .models import CommandeLed
 
     etat = (etat or "").strip().upper()
-    cmd = (CommandeLed.objects.filter(carte=carte, commande=etat, envoyee=True,
-                                      confirmee_le__isnull=True).first())
+    cmd = (CommandeLed.objects.filter(carte=carte, commande=etat, confirmee_le__isnull=True)
+           .filter(Q(envoyee=True) | Q(relayee_le__isnull=False)).first())
     if cmd:
         cmd.confirmee_le = timezone.now()
         cmd.save(update_fields=["confirmee_le"])
@@ -496,10 +541,60 @@ def etat_led(carte: Optional[str] = None) -> dict:
     derniere = CommandeLed.objects.filter(carte=carte).first()
     if derniere is None:
         return {"carte": carte, "etat": None, "le": None, "envoyee": None, "confirmee": None,
-                "erreur": ""}
+                "en_attente": False, "relayee": False, "brokers": "", "erreur": ""}
+    en_attente = not derniere.envoyee and derniere.relayee_le is None and not settings.MQTT_ACTIF
     return {"carte": carte, "etat": derniere.commande, "le": derniere.cree_le,
-            "envoyee": derniere.envoyee, "confirmee": derniere.confirmee_le is not None,
-            "source": derniere.get_source_display(), "erreur": derniere.erreur}
+            "envoyee": derniere.envoyee or derniere.relayee_le is not None,
+            "confirmee": derniere.confirmee_le is not None,
+            "en_attente": en_attente, "relayee": derniere.relayee_le is not None,
+            "source": derniere.get_source_display(), "brokers": derniere.brokers,
+            "erreur": "" if en_attente else derniere.erreur}
+
+
+# ---------------------------------------------------------------------------
+# Supervision des brokers et pont PC -> PythonAnywhere
+# ---------------------------------------------------------------------------
+def maj_etat_broker(broker: dict, **champs):
+    """Met a jour (ou cree) la ligne de supervision d'un broker."""
+    from .models import EtatBroker
+
+    defaults = {"libelle": broker.get("libelle", broker["nom"]), "hote": broker["hote"],
+                "port": broker["port"], "tls": bool(broker.get("tls"))}
+    defaults.update(champs)
+    obj, _ = EtatBroker.objects.update_or_create(nom=broker["nom"], defaults=defaults)
+    return obj
+
+
+def etat_brokers() -> List[dict]:
+    from .models import EtatBroker
+
+    maintenant = timezone.now()
+    liste = []
+    for b in EtatBroker.objects.all():
+        age = (int((maintenant - b.derniere_activite).total_seconds())
+               if b.derniere_activite else None)
+        liste.append({"nom": b.nom, "libelle": b.libelle, "hote": b.hote, "port": b.port,
+                      "tls": b.tls, "connecte": b.connecte and (age is None or age < 120),
+                      "nb_messages": b.nb_messages, "latence_ms": b.latence_ms,
+                      "derniere_activite_il_y_a_s": age, "erreur": b.erreur})
+    return liste
+
+
+def commandes_en_attente():
+    """Commandes LED creees sur PythonAnywhere, pas encore publiees par le pont."""
+    from .models import CommandeLed
+
+    limite = timezone.now() - timedelta(minutes=10)   # au-dela, la commande est perimee
+    return (CommandeLed.objects.filter(envoyee=False, relayee_le__isnull=True,
+                                       cree_le__gte=limite).order_by("cree_le"))
+
+
+def marquer_relayee(commande_id: int, brokers: str = "") -> bool:
+    from .models import CommandeLed
+
+    n = (CommandeLed.objects.filter(pk=commande_id, relayee_le__isnull=True)
+         .update(relayee_le=timezone.now(), brokers=brokers[:200], erreur=""))
+    return bool(n)
 
 
 # ---------------------------------------------------------------------------

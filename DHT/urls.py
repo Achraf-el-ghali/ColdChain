@@ -38,4 +38,11 @@ urlpatterns = [
     path("api/led/on/", api.led_on, name='api_led_on'),
     path("api/led/off/", api.led_off, name='api_led_off'),
     path("api/led/etat/", api.led_etat, name='api_led_etat'),
+
+    # --- Multi-brokers : supervision et pont PC -> PythonAnywhere ---
+    path("api/brokers/", api.brokers, name='api_brokers'),
+    path("api/pont/commandes/", api.pont_commandes, name='pont_commandes'),
+    path("api/pont/commandes/<int:pk>/relayee/", api.pont_commande_relayee,
+         name='pont_commande_relayee'),
+    path("api/pont/brokers/", api.pont_brokers, name='pont_brokers'),
 ]

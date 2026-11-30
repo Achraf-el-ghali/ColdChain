@@ -39,6 +39,8 @@ class Command(BaseCommand):
                             help="adresse de l'API (mode HTTP)")
         parser.add_argument("--mqtt", action="store_true", help="publier sur le broker MQTT")
         parser.add_argument("--capteur", default="esp8266-sim", help="identifiant MQTT")
+        parser.add_argument("--broker", default="local",
+                            help="broker cible en mode --mqtt (local, public, cloud)")
         parser.add_argument("--intervalle", type=float, default=2.0, help="secondes")
         parser.add_argument("--nombre", type=int, default=10, help="mesures (scenario normal)")
 
@@ -74,24 +76,27 @@ class Command(BaseCommand):
         return envoyer
 
     def _mqtt(self, opts):
+        from DHT import services
+
         try:
-            import paho.mqtt.client as mqtt
+            import paho.mqtt.client  # noqa: F401
         except ImportError:
             raise CommandError("Installez paho-mqtt : pip install -r requirements.txt")
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
-                             client_id=f"simulateur-{random.randint(1000, 9999)}")
-        if settings.MQTT_USERNAME:
-            client.username_pw_set(settings.MQTT_USERNAME, settings.MQTT_PASSWORD)
+        broker = next((b for b in settings.MQTT_BROKERS if b["nom"] == opts["broker"]), None)
+        if broker is None:
+            raise CommandError(f"Broker inconnu : {opts['broker']} "
+                               f"({[b['nom'] for b in settings.MQTT_BROKERS]})")
+        client = services.client_mqtt(broker, client_id=f"simulateur-{random.randint(1000, 9999)}")
         try:
-            client.connect(settings.MQTT_HOST, settings.MQTT_PORT, 30)
+            client.connect(broker["hote"], broker["port"], 30)
         except OSError as e:
-            raise CommandError(f"Broker MQTT injoignable ({settings.MQTT_HOST}:"
-                               f"{settings.MQTT_PORT}) : {e}. Mosquitto est-il demarre ?")
+            raise CommandError(f"Broker {broker['libelle']} injoignable ({broker['hote']}:"
+                               f"{broker['port']}) : {e}. Mosquitto est-il demarre ?")
         client.loop_start()
-        topic = f"coldchain/{opts['capteur']}/mesure"
+        topic = services.topic_broker(broker, f"coldchain/{opts['capteur']}/mesure")
 
         def envoyer(temp, hum):
             info = client.publish(topic, json.dumps({"temp": temp, "hum": hum}), qos=1)
             info.wait_for_publish(5)
-            return f"publie sur {topic}"
+            return f"publie sur {broker['nom']} : {topic}"
         return envoyer

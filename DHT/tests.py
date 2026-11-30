@@ -15,8 +15,9 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from . import services
-from .management.commands.mqtt_subscriber import convertir, enregistrer_message
-from .models import (CommandeLed, Commentaire, Configuration, Dht11, Incident,
+from .management.commands.mqtt_subscriber import AntiDoublon, convertir, enregistrer_message
+from .services import mqtt_publier as mqtt_publier_reel   # avant tout mock
+from .models import (CommandeLed, Commentaire, Configuration, Dht11, EtatBroker, Incident,
                      Notification, Operateur)
 
 User = get_user_model()
@@ -387,3 +388,86 @@ class ArchivageTests(BaseColdChain):
         self.assertRedirects(self.client.post("/journal/archiver-termines/"), "/journal/")
         self.assertEqual(list(Incident.objects.filter(archive=True)
                               .values_list("pk", flat=True)), [self.inc.pk])
+
+
+LOCAL = {"nom": "local", "libelle": "Mosquitto (PC)", "hote": "127.0.0.1", "port": 1883,
+         "tls": False, "utilisateur": None, "mot_de_passe": None, "prefixe": ""}
+PUBLIC = {"nom": "public", "libelle": "HiveMQ public", "hote": "broker.hivemq.com", "port": 1883,
+          "tls": False, "utilisateur": None, "mot_de_passe": None, "prefixe": "coldchain-test"}
+
+
+@override_settings(MQTT_BROKERS=[LOCAL, PUBLIC])
+class MultiBrokersTests(BaseColdChain):
+    def test_publication_sur_tous_les_brokers(self):
+        with mock.patch("DHT.services._publier_sur") as publier:
+            resultats = mqtt_publier_reel("devices/esp8266-001/cmd/led", "ON")
+        self.assertEqual([c.args[0]["nom"] for c in publier.call_args_list], ["local", "public"])
+        self.assertEqual(resultats, [("local", True, ""), ("public", True, "")])
+
+    def test_un_broker_en_panne_n_arrete_pas_les_autres(self):
+        def publier(broker, topic, message):
+            if broker["nom"] == "local":
+                raise services.MqttIndisponible("Mosquitto arrete")
+        with mock.patch("DHT.services._publier_sur", side_effect=publier):
+            resultats = mqtt_publier_reel("devices/esp8266-001/cmd/led", "ON")
+        self.assertEqual([(n, ok) for n, ok, _ in resultats], [("local", False), ("public", True)])
+
+    def test_tous_les_brokers_en_panne(self):
+        with mock.patch("DHT.services._publier_sur",
+                        side_effect=services.MqttIndisponible("injoignable")):
+            with self.assertRaises(services.MqttIndisponible):
+                mqtt_publier_reel("devices/esp8266-001/cmd/led", "ON")
+
+    def test_prefixe_des_topics(self):
+        self.assertEqual(services.topic_broker(PUBLIC, "sensors/esp8266-001/dht11"),
+                         "coldchain-test/sensors/esp8266-001/dht11")
+        self.assertEqual(services.topic_sans_prefixe(PUBLIC, "coldchain-test/sensors/x/dht11"),
+                         "sensors/x/dht11")
+        self.assertEqual(services.topic_broker(LOCAL, "sensors/x/dht11"), "sensors/x/dht11")
+
+    def test_anti_doublon_entre_brokers(self):
+        ad = AntiDoublon()
+        self.assertIsNone(ad.deja_vu("esp8266-001", b'{"temperature": 5}', "local"))
+        self.assertEqual(ad.deja_vu("esp8266-001", b'{"temperature": 5}', "public"), "local")
+        self.assertIsNone(ad.deja_vu("esp8266-001", b'{"temperature": 6}', "public"))
+
+
+@override_settings(MQTT_ACTIF=False, PONT_TOKEN="jeton-pont")
+class PontPythonAnywhereTests(BaseColdChain):
+    def test_led_en_attente_du_pont_sur_le_site_en_ligne(self):
+        rep = self.client.post("/api/led/", {"etat": "ON"}, content_type="application/json")
+        self.assertEqual(rep.status_code, 202)
+        self.mqtt.assert_not_called()                  # pas de MQTT sur PythonAnywhere
+        self.assertTrue(self.client.get("/api/led/etat/").json()["en_attente"])
+
+    def test_le_pont_recupere_et_confirme_la_commande(self):
+        self.client.post("/api/led/", {"etat": "OFF"}, content_type="application/json")
+        self.assertEqual(self.client.get("/api/pont/commandes/").status_code, 403)   # sans jeton
+        entete = {"HTTP_X_PONT_TOKEN": "jeton-pont"}
+        cmds = self.client.get("/api/pont/commandes/", **entete).json()["commandes"]
+        self.assertEqual([c["commande"] for c in cmds], ["OFF"])
+        url = f"/api/pont/commandes/{cmds[0]['id']}/relayee/"
+        rep = self.client.post(url, {"brokers": "local OK, public OK"},
+                               content_type="application/json", **entete)
+        self.assertEqual(rep.status_code, 200)
+        self.assertEqual(self.client.get("/api/pont/commandes/", **entete).json()["commandes"], [])
+        etat = self.client.get("/api/led/etat/").json()
+        self.assertTrue(etat["relayee"])
+        self.assertIn("public OK", etat["brokers"])
+
+    def test_le_pont_envoie_l_etat_des_brokers(self):
+        donnees = {"brokers": [{"nom": "local", "libelle": "Mosquitto (PC)", "hote": "127.0.0.1",
+                                "port": 1883, "connecte": True, "nb_messages": 42,
+                                "latence_ms": 3.5, "derniere_activite": timezone.now().isoformat()}]}
+        rep = self.client.post("/api/pont/brokers/", donnees, content_type="application/json",
+                               HTTP_X_PONT_TOKEN="jeton-pont")
+        self.assertEqual(rep.json()["brokers_mis_a_jour"], 1)
+        brokers = self.client.get("/api/brokers/").json()["brokers"]
+        self.assertEqual((brokers[0]["nom"], brokers[0]["nb_messages"], brokers[0]["connecte"]),
+                         ("local", 42, True))
+        self.assertEqual(self.client.get("/api/etat/").json()["brokers"][0]["latence_ms"], 3.5)
+
+    @override_settings(PONT_TOKEN="")
+    def test_pont_desactive_sans_jeton_configure(self):
+        rep = self.client.get("/api/pont/commandes/", HTTP_X_PONT_TOKEN="")
+        self.assertEqual(rep.status_code, 403)

@@ -463,8 +463,10 @@
 
       const m = etat.derniere;
       if (m) {
-        if (m.temp !== null) { animerNombre($("temp"), m.temp, 1, " °C"); jauge(m.temp, m.incident); }
-        $("temp-detail").innerHTML = m.incident ? `<span class="badge b-rouge">hors plage</span>` : `<span class="badge b-vert">dans la plage</span>`;
+        // hors plage : variable du serveur, ou (anciennes mesures) comparaison avec la plage actuelle
+        const horsPlageM = m.incident || (m.temp !== null && (m.temp < plage[0] || m.temp > plage[1]));
+        if (m.temp !== null) { animerNombre($("temp"), m.temp, 1, " °C"); jauge(m.temp, horsPlageM); }
+        $("temp-detail").innerHTML = horsPlageM ? `<span class="badge b-rouge">hors plage</span>` : `<span class="badge b-vert">dans la plage</span>`;
         if (m.hum !== null) { animerNombre($("hum"), m.hum, 0, " %"); $("hum-barre").style.width = Math.min(100, m.hum) + "%"; }
         animerNombre($("compteur"), m.compteur, 0, "");
         $("tuile-compteur").classList.toggle("alerte", m.compteur > 0);

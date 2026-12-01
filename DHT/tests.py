@@ -594,3 +594,112 @@ class IASerieContinueTests(BaseColdChain):
         self.assertTrue(p["fiable"])
         self.assertLess(p["prevision_min"], 1)
 
+
+class RolesDesOperateursTests(BaseColdChain):
+    """Etape 1 du TP : affichage conditionnel des operateurs selon le niveau."""
+
+    def setUp(self):
+        super().setUp()
+        self.op1 = self.operateur("op1", 1)
+        self.op2 = self.operateur("op2", 2)
+        self.op3 = self.operateur("op3", 3)
+        self.poster(11)                                 # incident niveau 1 (compteur 1)
+        self.inc = Incident.objects.get()
+
+    def test_op2_ne_peut_pas_agir_au_niveau_1(self):
+        self.client.force_login(self.op2)
+        rep = self.client.post(f"/api/incidents/{self.inc.pk}/accuser/")
+        self.assertEqual(rep.status_code, 403)
+        self.assertIn("niveau 2", rep.json()["erreur"])
+        rep = self.client.post(f"/api/incidents/{self.inc.pk}/commentaires/", {"texte": "x"},
+                               content_type="application/json")
+        self.assertEqual(rep.status_code, 403)
+        page = self.client.get(f"/journal/{self.inc.pk}/")
+        self.assertContains(page, "pas encore votre niveau")
+
+    def test_op2_peut_agir_au_niveau_severe(self):
+        self.poster(11)
+        self.poster(11)                                 # compteur 3 -> niveau 2
+        self.client.force_login(self.op2)
+        rep = self.client.post(f"/api/incidents/{self.inc.pk}/commentaires/",
+                               {"texte": "Je vérifie le frigo"}, content_type="application/json")
+        self.assertEqual(rep.status_code, 201)
+        self.assertEqual(self.client.post(f"/api/incidents/{self.inc.pk}/accuser/").status_code,
+                         200)
+
+    def test_op3_attend_le_niveau_critique(self):
+        self.client.force_login(self.op3)
+        self.assertFalse(services.peut_agir_sur(self.op3, self.inc))
+        for _ in range(4):
+            self.poster(11)                             # compteur 5 -> critique
+        self.inc.refresh_from_db()
+        self.assertTrue(services.peut_agir_sur(self.op3, self.inc))
+
+    def test_plusieurs_commentaires_et_seulement_les_siens(self):
+        self.client.force_login(self.op1)
+        url = f"/api/incidents/{self.inc.pk}/commentaires/"
+        for texte in ("Porte ouverte", "Porte refermée à 7 h 20", "Température en baisse"):
+            self.assertEqual(self.client.post(url, {"texte": texte},
+                                              content_type="application/json").status_code, 201)
+        self.assertEqual(Commentaire.objects.filter(auteur=self.op1).count(), 3)
+        com = Commentaire.objects.first()
+        # op2 (meme connecte) ne peut ni modifier ni supprimer le commentaire de op1
+        self.client.force_login(self.op2)
+        self.assertEqual(self.client.patch(f"/api/commentaires/{com.pk}/", {"texte": "pirate"},
+                                           content_type="application/json").status_code, 403)
+        self.assertEqual(self.client.delete(f"/api/commentaires/{com.pk}/").status_code, 403)
+        # op1 modifie puis supprime le sien
+        self.client.force_login(self.op1)
+        rep = self.client.patch(f"/api/commentaires/{com.pk}/", {"texte": "Porte ouverte (corrigé)"},
+                                content_type="application/json")
+        self.assertEqual(rep.json()["texte"], "Porte ouverte (corrigé)")
+        com.refresh_from_db()
+        self.assertIsNotNone(com.modifie_le)
+        self.assertEqual(self.client.delete(f"/api/commentaires/{com.pk}/").status_code, 204)
+        self.assertEqual(Commentaire.objects.count(), 2)
+
+    def test_page_modifier_son_commentaire(self):
+        self.client.force_login(self.op1)
+        url = f"/journal/{self.inc.pk}/"
+        self.client.post(url, {"action": "commenter", "texte": "Premier"})
+        com = Commentaire.objects.get()
+        self.client.post(url, {"action": "modifier_commentaire", "commentaire_id": com.pk,
+                               "texte": "Premier (modifié)"})
+        com.refresh_from_db()
+        self.assertEqual(com.texte, "Premier (modifié)")
+        self.client.force_login(self.op2)
+        self.client.post(url, {"action": "supprimer_commentaire", "commentaire_id": com.pk})
+        self.assertTrue(Commentaire.objects.filter(pk=com.pk).exists())   # refuse
+
+    def test_un_seul_accuse_par_incident_meme_avec_plusieurs_operateurs(self):
+        for _ in range(4):
+            self.poster(11)                             # niveau critique : tous peuvent agir
+        self.client.force_login(self.op3)
+        self.assertEqual(self.client.post(f"/api/incidents/{self.inc.pk}/accuser/").status_code,
+                         200)
+        self.client.force_login(self.op1)
+        self.assertEqual(self.client.post(f"/api/incidents/{self.inc.pk}/accuser/").status_code,
+                         409)
+
+    def test_operateurs_affiches_selon_le_niveau(self):
+        ops = services.operateurs_par_niveau(self.inc)
+        self.assertEqual([o["sollicite"] for o in ops], [True, False, False])
+        etat = self.client.get("/api/etat/").json()
+        self.assertEqual(etat["operateurs"][0]["noms"], ["Op 1"])
+
+    def test_telegram_refuse_si_niveau_insuffisant(self):
+        Operateur.objects.filter(user=self.op2).update(telegram_chat_id="222")
+        texte = services.accuse_depuis_telegram("222", f"ack:{self.inc.pk}")
+        self.assertIn("niveau 2", texte)
+        self.assertIsNone(Incident.objects.get().accuse_le)
+
+
+class GrapheIncidentsTests(BaseColdChain):
+    def test_incidents_par_jour(self):
+        for t in (11, 5, 12, 12, 12, 5):
+            self.poster(t)
+        jours = self.client.get("/api/stats/incidents/?jours=7").json()["jours"]
+        self.assertEqual(len(jours), 7)
+        aujourd_hui = jours[-1]
+        self.assertEqual(aujourd_hui["nb"], 2)
+        self.assertEqual(aujourd_hui["niveau_max"], 2)

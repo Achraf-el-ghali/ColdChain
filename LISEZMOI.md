@@ -21,7 +21,7 @@ En ligne : **https://achraf.pythonanywhere.com/**
 | Archivage / historique | bouton **« Archiver »** (incidents terminés), page **Historique** `/journal/archives/`, « Archiver tous les terminés », sortie des archives |
 | LED (actionneur MQTT) | boutons **LED ON / LED OFF** du tableau de bord → topic `devices/esp8266-001/cmd/led` ; LED allumée **automatiquement** pendant un incident ; confirmation par la carte (`devices/esp8266-001/state/led`) |
 | Alertes | Telegram (avec bouton **« ✅ J'ai vu »**) + Gmail ; retour à la normale ; prise en charge ; **capteur hors ligne** |
-| Tableau de bord | jauge animée, compteur et escalade op1/op2/op3, graphique interactif avec la bande 2–8 °C, 5 dernières mesures (colonnes du tableau du prof), conformité 24 h, son d'alarme, notifications animées |
+| Tableau de bord | graphes **température**, **humidité** et **incidents par jour** ; jauge animée, compteur et escalade op1/op2/op3, graphique interactif avec la bande 2–8 °C, 5 dernières mesures (colonnes du tableau du prof), conformité 24 h, son d'alarme, notifications animées |
 | Exports | journal et mesures en CSV (Excel) |
 | **IA prédictive** | régression linéaire sur la série récente : pente °C/min, R², **prévision du dépassement** (« 8 °C dans 4 min »), **alerte avant l'incident**, détection d'**anomalie** du capteur |
 | **MKT (pharma)** | *Mean Kinetic Temperature* sur 24 h (norme USP <1079>, ΔH/R = 10 000 K) |
@@ -32,7 +32,7 @@ En ligne : **https://achraf.pythonanywhere.com/**
 | **PWA** | tableau de bord **installable** sur le téléphone, page hors connexion |
 | **Multi-brokers** | **Mosquitto (PC)** + **broker.hivemq.com** (Internet) + **HiveMQ Cloud TLS** (optionnel) écoutés en parallèle, anti-doublon, latence mesurée, **supervision** sur le tableau de bord, **pont** MQTT → PythonAnywhere, **basculement automatique** de l'ESP |
 | MQTT | broker **Mosquitto** + `python manage.py mqtt_subscriber` (topics `coldchain/+/mesure` et `sensors/+/dht11` du TP) ; code ESP **MQTT** dans `arduino/ColdChain_ESP8266_MQTT/` |
-| Qualité | **62 tests automatiques**, secrets dans `.env`, code commenté en français |
+| Qualité | **71 tests automatiques**, secrets dans `.env`, code commenté en français |
 
 ## 2. Structure du projet
 
@@ -49,7 +49,7 @@ ColdChain/
 │   ├── api.py                 API REST (Dlist, Dhtviews + état, incidents, accusé, commentaires)
 │   ├── views.py               pages : tableau de bord, journal, connexion, exports, webhook Telegram
 │   ├── admin.py               administration (configuration, comptes opérateurs, journal)
-│   ├── tests.py               62 tests automatiques
+│   ├── tests.py               71 tests automatiques
 │   ├── templates/             base, dashboard, journal, journal_detail, connexion
 │   └── management/commands/   init_coldchain, simuler_capteur, mqtt_subscriber,
 │                              verifier_capteur, telegram_webhook
@@ -88,7 +88,9 @@ crée `op1`, `op2`, `op3` (niveaux 1, 2, 3).
 | Statistiques | `/api/stats/?heures=24` |
 | Incidents (JSON) | `/api/incidents/`, `/api/incidents/<n°>/` |
 | Accusé de réception (POST, connecté) | `/api/incidents/<n°>/accuser/` |
-| Commentaire (POST, connecté) | `/api/incidents/<n°>/commentaires/` `{"texte": "..."}` |
+| Commentaire (POST, connecté, à partir de son niveau) | `/api/incidents/<n°>/commentaires/` `{"texte": "..."}` |
+| Modifier / supprimer SON commentaire | `PATCH` / `DELETE /api/commentaires/<n°>/` |
+| Incidents par jour (graphe) | `/api/stats/incidents/?jours=14` |
 | Archiver un incident terminé (POST, connecté) | `/api/incidents/<n°>/archiver/` |
 | **LED** (MQTT) | `POST /api/led/` `{"etat": "ON"}` ; comme le TP : `/api/led/?cmd=ON`, `/api/led/on/`, `/api/led/off/` ; état : `/api/led/etat/` |
 | Exports Excel (connecté) | `/export/mesures.csv`, `/export/incidents.csv` |
@@ -122,6 +124,16 @@ Tableau du professeur (vérifié par un test automatique et par `test_alertes.ps
 - L'admin change la plage et les seuils dans **/admin → Configuration** (effet immédiat, sans redémarrer).
 
 ## 6. Rôles et comptes
+
+**Règles des opérateurs (cahier des charges du professeur)**
+
+| Règle | Détail |
+|---|---|
+| Affichage conditionnel (étape 1) | un opérateur intervient **à partir de son niveau** : op1 dès l'alerte, op2 au niveau sévère, op3 au niveau critique ; avant, sa carte est grisée et ses boutons sont verrouillés (🔒) |
+| Accusé de réception | **une seule fois par incident** : le premier opérateur (du bon niveau) qui coche prend l'incident en charge ; les autres voient « pris en charge par … » |
+| Commentaires | chaque opérateur peut écrire **plusieurs** commentaires ; il ne peut **modifier / supprimer que les siens** (op2 ne touche pas aux commentaires de op1) ; l'admin peut modérer |
+| Température qui stagne hors plage | c'est le **compteur** du professeur : il augmente à chaque mesure hors plage et fait monter l'escalade op1 → op2 → op3 |
+
 
 1. **Admin** : `createsuperuser`. Dans `/admin` : *Configuration* (plage, seuils, délai hors ligne),
    *Utilisateurs* → « Ajouter » : nom, prénom, e-mail, puis la fiche **Opérateur** (niveau 1/2/3, chat_id Telegram).
@@ -217,7 +229,7 @@ L'alerte prédictive est réglable dans **/admin → Configuration → IA prédi
 ## 9. Tests
 
 ```powershell
-.\.venv\Scripts\python.exe manage.py test DHT                     # 62 tests automatiques
+.\.venv\Scripts\python.exe manage.py test DHT                     # 71 tests automatiques
 .\.venv\Scripts\python.exe manage.py simuler_capteur --scenario prof      # tableau du prof
 .\.venv\Scripts\python.exe manage.py simuler_capteur --scenario incident  # escalade op1 -> op3
 & C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File .\test_alertes.ps1

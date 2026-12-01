@@ -12,7 +12,9 @@
 > | Mesure toutes les 20 min | `.ino` : `MODE_DEMO = false` |
 > | Journal : début, fin, durée | `Incident` + pages `/journal/` |
 > | Accusé de réception, une fois par incident | bouton (tableau de bord, journal, Telegram « J'ai vu ») ; 2e essai refusé (409) |
-> | Commentaires des opérateurs | page de l'incident `/journal/<n°>/` |
+> | Commentaires des opérateurs | page de l'incident `/journal/<n°>/` : plusieurs par opérateur, chacun ne modifie / supprime que les siens |
+> | Rôles op1 / op2 / op3 (affichage conditionnel) | un opérateur n'agit (accusé, commentaire) qu'à partir du niveau de l'incident qui le concerne |
+> | Graphes | température, humidité, incidents par jour |
 > | Broker MQTT Mosquitto | `python manage.py mqtt_subscriber` (+ simulateur `--mqtt`) |
 > | TP MQTT : LED ON / OFF via `devices/esp8266-001/cmd/led` | boutons du tableau de bord + `/api/led/?cmd=ON`, `/api/led/on/`, `/api/led/off/` ; code ESP MQTT |
 > | TP MQTT : `/api/dashboard/` | même tableau de bord que `/` |

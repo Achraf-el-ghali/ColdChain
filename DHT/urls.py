@@ -1,11 +1,16 @@
 from django.contrib.auth import views as auth_views
-from django.urls import path
+from django.urls import path, re_path
+from django.views.generic import RedirectView
 
-from . import api, views
+from . import api, api_front, views
 
 urlpatterns = [
     # --- Pages ---
-    path("", views.dashboard, name='dashboard'),                       # tableau de bord
+    # Front Angular (frontend/) : servi sur /app/ ; la racine y redirige
+    path("", RedirectView.as_view(url="/app/", permanent=False), name='accueil'),
+    re_path(r"^app/(?P<chemin>.*)$", api_front.application_angular, name='angular'),
+    # Version Django (gabarits HTML) conservee
+    path("classique/", views.dashboard, name='dashboard'),             # tableau de bord
     path("api/dashboard/", views.dashboard, name='dashboard_tp'),      # adresse du TP MQTT
     path("journal/archives/", views.archives, name='archives'),        # historique (etape 4)
     path("journal/", views.journal, name='journal'),                   # journal des incidents
@@ -51,6 +56,16 @@ urlpatterns = [
     # --- Nouveautes IoT : IA predictive, jumeau numerique, observabilite, PWA ---
     path("api/prevision/", api.prevision, name='api_prevision'),
     path("api/jumeau/", api.jumeau_numerique, name='api_jumeau'),
+
+    # --- API du front Angular ---
+    path("api/auth/moi/", api_front.moi, name='api_moi'),
+    path("api/auth/connexion/", api_front.connexion, name='api_connexion'),
+    path("api/auth/deconnexion/", api_front.deconnexion, name='api_deconnexion'),
+    path("api/journal/", api_front.journal, name='api_journal'),
+    path("api/journal/archiver-termines/", api_front.archiver_termines,
+         name='api_archiver_termines'),
+    path("api/incidents/<int:pk>/page/", api_front.incident_page, name='api_incident_page'),
+    path("api/incidents/<int:pk>/desarchiver/", api_front.desarchiver, name='api_desarchiver'),
     path("metrics", api.metriques_prometheus, name='metrics'),
     path("manifest.webmanifest", views.manifeste, name='manifeste'),
     path("sw.js", views.service_worker, name='service_worker'),

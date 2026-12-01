@@ -15,6 +15,7 @@
 > | Commentaires des opérateurs | page de l'incident `/journal/<n°>/` : plusieurs par opérateur, chacun ne modifie / supprime que les siens |
 > | Rôles op1 / op2 / op3 (affichage conditionnel) | un opérateur n'agit (accusé, commentaire) qu'à partir du niveau de l'incident qui le concerne |
 > | Graphes | température, humidité, incidents par jour |
+> | Front Angular | `frontend/` (Angular 20), servi par Django sur `/app/` ; consomme l'API REST |
 > | Broker MQTT Mosquitto | `python manage.py mqtt_subscriber` (+ simulateur `--mqtt`) |
 > | TP MQTT : LED ON / OFF via `devices/esp8266-001/cmd/led` | boutons du tableau de bord + `/api/led/?cmd=ON`, `/api/led/on/`, `/api/led/off/` ; code ESP MQTT |
 > | TP MQTT : `/api/dashboard/` | même tableau de bord que `/` |

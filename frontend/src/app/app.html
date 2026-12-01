@@ -1,0 +1,45 @@
+<div class="app">
+  <aside class="sidebar">
+    <a class="brand" routerLink="/">
+      <span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M12 2v20M4.2 7l15.6 10M4.2 17L19.8 7" /></svg></span>
+      <span><b>ColdChain</b><small>Supervision chaîne du froid</small></span>
+    </a>
+    <nav>
+      <div class="nav-groupe">Supervision</div>
+      <a routerLink="/" routerLinkActive="actif" [routerLinkActiveOptions]="{ exact: true }">
+        <svg class="ic"><use href="#i-grid" /></svg>Tableau de bord</a>
+      <a routerLink="/journal" routerLinkActive="actif">
+        <svg class="ic"><use href="#i-list" /></svg>Journal des incidents</a>
+      <a routerLink="/historique" routerLinkActive="actif">
+        <svg class="ic"><use href="#i-archive" /></svg>Historique</a>
+      <div class="nav-groupe">Système</div>
+      <a href="/api/get"><svg class="ic"><use href="#i-code" /></svg>API REST</a>
+      <a href="/metrics"><svg class="ic"><use href="#i-activity" /></svg>Métriques</a>
+      @if (auth.utilisateur()?.admin) {
+        <a href="/admin/"><svg class="ic"><use href="#i-sliders" /></svg>Administration</a>
+      }
+    </nav>
+    <div class="sidebar-bas">
+      @if (auth.utilisateur()?.connecte) {
+        <div class="utilisateur">
+          <span class="avatar">{{ initiales() }}</span>
+          <span>{{ auth.utilisateur()?.nom }}<small>{{ role() }}</small></span>
+        </div>
+        <button class="lien" (click)="deconnexion()"><svg class="ic"><use href="#i-logout" /></svg>Déconnexion</button>
+      } @else {
+        <a class="lien" routerLink="/connexion"><svg class="ic"><use href="#i-login" /></svg>Connexion</a>
+      }
+      <div class="version">ESP8266 · DHT11 · Django REST · Angular · MQTT</div>
+    </div>
+  </aside>
+
+  <main class="contenu">
+    <router-outlet />
+  </main>
+</div>
+
+<div id="toasts" aria-live="polite">
+  @for (t of toasts.liste(); track t.id) {
+    <div class="toast {{ t.type }}">{{ t.texte }}</div>
+  }
+</div>

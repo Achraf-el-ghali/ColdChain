@@ -1,0 +1,9 @@
+{
+  "/api": { "target": "http://127.0.0.1:8000", "secure": false },
+  "/export": { "target": "http://127.0.0.1:8000", "secure": false },
+  "/metrics": { "target": "http://127.0.0.1:8000", "secure": false },
+  "/admin": { "target": "http://127.0.0.1:8000", "secure": false },
+  "/static": { "target": "http://127.0.0.1:8000", "secure": false },
+  "/icone.svg": { "target": "http://127.0.0.1:8000", "secure": false },
+  "/manifest.webmanifest": { "target": "http://127.0.0.1:8000", "secure": false }
+}

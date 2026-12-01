@@ -32,7 +32,7 @@ En ligne : **https://achraf.pythonanywhere.com/**
 | **PWA** | tableau de bord **installable** sur le téléphone, page hors connexion |
 | **Multi-brokers** | **Mosquitto (PC)** + **broker.hivemq.com** (Internet) + **HiveMQ Cloud TLS** (optionnel) écoutés en parallèle, anti-doublon, latence mesurée, **supervision** sur le tableau de bord, **pont** MQTT → PythonAnywhere, **basculement automatique** de l'ESP |
 | MQTT | broker **Mosquitto** + `python manage.py mqtt_subscriber` (topics `coldchain/+/mesure` et `sensors/+/dht11` du TP) ; code ESP **MQTT** dans `arduino/ColdChain_ESP8266_MQTT/` |
-| Qualité | **71 tests automatiques**, secrets dans `.env`, code commenté en français |
+| Qualité | **76 tests automatiques**, secrets dans `.env`, code commenté en français |
 
 ## 2. Structure du projet
 
@@ -49,7 +49,7 @@ ColdChain/
 │   ├── api.py                 API REST (Dlist, Dhtviews + état, incidents, accusé, commentaires)
 │   ├── views.py               pages : tableau de bord, journal, connexion, exports, webhook Telegram
 │   ├── admin.py               administration (configuration, comptes opérateurs, journal)
-│   ├── tests.py               71 tests automatiques
+│   ├── tests.py               76 tests automatiques
 │   ├── templates/             base, dashboard, journal, journal_detail, connexion
 │   └── management/commands/   init_coldchain, simuler_capteur, mqtt_subscriber,
 │                              verifier_capteur, telegram_webhook
@@ -77,10 +77,12 @@ crée `op1`, `op2`, `op3` (niveaux 1, 2, 3).
 
 | Page / API | URL |
 |---|---|
-| **Tableau de bord** | `/` (et `/api/dashboard/`, adresse du TP MQTT) |
-| **Journal des incidents** | `/journal/` — détail : `/journal/<n°>/` |
-| **Historique (archives)** | `/journal/archives/` |
-| Connexion opérateurs | `/connexion/` |
+| **Front Angular** (interface principale) | `/app/` (la racine `/` y redirige) : `/app/journal`, `/app/historique`, `/app/journal/<n°>`, `/app/connexion` |
+| Version Django (gabarits HTML, conservée) | `/classique/` et `/api/dashboard/` (adresse du TP MQTT) |
+| Journal des incidents (Django) | `/journal/` — détail : `/journal/<n°>/` (lien des alertes Telegram) |
+| Historique (Django) | `/journal/archives/` |
+| Connexion opérateurs (Django) | `/connexion/` |
+| API du front Angular | `/api/auth/moi/`, `/api/auth/connexion/`, `/api/auth/deconnexion/`, `/api/journal/`, `/api/incidents/<n°>/page/`, `/api/incidents/<n°>/desarchiver/`, `/api/journal/archiver-termines/` |
 | Administration | `/admin/` |
 | Mesures (GET) — TP | `/api/get` |
 | Ajouter une mesure (POST) — ESP | `/api/post` et `/api/add/` (avec le `/` final) |
@@ -98,6 +100,31 @@ crée `op1`, `op2`, `op3` (niveaux 1, 2, 3).
 JSON envoyé par l'ESP : `{"temp": 5.4, "hum": 55.2}`.
 Réponse **201** : la mesure avec les variables calculées par le serveur :
 `{"id": 510, "temp": 11.3, "hum": 52.0, "dt": "...", "incident": true, "compteur": 3, "op1": true, "op2": true, "op3": false}`.
+
+## 4 bis. Front Angular (dossier `frontend/`)
+
+L'interface est une application **Angular 20** (composants autonomes, signaux, sans zone.js)
+qui consomme l'API Django REST. Django sert le build sur `/app/` : rien à installer sur
+PythonAnywhere, le dossier `frontend/dist/coldchain/` est dans Git.
+
+| Fichier | Rôle |
+|---|---|
+| `frontend/src/app/api.ts` | appels HTTP, types, session (connexion), notifications |
+| `frontend/src/app/app.html` | barre latérale et zone de contenu |
+| `frontend/src/app/pages/tableau-de-bord.*` | jauge, indicateurs, graphes (canvas), prévision, LED, brokers |
+| `frontend/src/app/pages/journal.ts` | journal et historique, filtres, archivage |
+| `frontend/src/app/pages/incident.ts` | détail : opérateurs, chronologie, accusé, commentaires |
+| `frontend/src/app/pages/connexion.ts` | connexion (session Django + jeton CSRF) |
+| `DHT/api_front.py` | API ajoutée pour Angular + service des fichiers du build |
+
+Développer le front (Node.js 20+) :
+
+```powershell
+cd frontend
+npm install
+npm start            # http://localhost:4200/app/  (Django doit tourner sur le port 8000)
+npm run build        # met à jour frontend/dist/coldchain, servi par Django sur /app/
+```
 
 ## 5. Règle de la chaîne du froid (cahier des charges du professeur)
 
@@ -229,7 +256,7 @@ L'alerte prédictive est réglable dans **/admin → Configuration → IA prédi
 ## 9. Tests
 
 ```powershell
-.\.venv\Scripts\python.exe manage.py test DHT                     # 71 tests automatiques
+.\.venv\Scripts\python.exe manage.py test DHT                     # 76 tests automatiques
 .\.venv\Scripts\python.exe manage.py simuler_capteur --scenario prof      # tableau du prof
 .\.venv\Scripts\python.exe manage.py simuler_capteur --scenario incident  # escalade op1 -> op3
 & C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -ExecutionPolicy Bypass -File .\test_alertes.ps1

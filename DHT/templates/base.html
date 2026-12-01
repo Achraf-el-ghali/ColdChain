@@ -218,18 +218,19 @@
 
 <div class="app">
   <aside class="sidebar">
-    <a class="brand" href="/">
+    <a class="brand" href="/classique/">
       <span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M12 2v20M4.2 7l15.6 10M4.2 17L19.8 7"/></svg></span>
       <span><b>ColdChain</b><small>Supervision chaîne du froid</small></span>
     </a>
     <nav>
       <div class="nav-groupe">Supervision</div>
-      <a href="/" class="{% if request.path == '/' or request.path == '/api/dashboard/' %}actif{% endif %}"><svg class="ic"><use href="#i-grid"/></svg>Tableau de bord</a>
+      <a href="/classique/" class="{% if request.path == '/classique/' or request.path == '/api/dashboard/' %}actif{% endif %}"><svg class="ic"><use href="#i-grid"/></svg>Tableau de bord</a>
       <a href="/journal/" class="{% if '/journal/' in request.path and 'archives' not in request.path %}actif{% endif %}"><svg class="ic"><use href="#i-list"/></svg>Journal des incidents</a>
       <a href="/journal/archives/" class="{% if 'archives' in request.path %}actif{% endif %}"><svg class="ic"><use href="#i-archive"/></svg>Historique</a>
       <div class="nav-groupe">Système</div>
       <a href="/api/get"><svg class="ic"><use href="#i-code"/></svg>API REST</a>
       <a href="/metrics"><svg class="ic"><use href="#i-activity"/></svg>Métriques</a>
+      <a href="/app/"><svg class="ic"><use href="#i-layers"/></svg>Interface Angular</a>
       {% if user.is_staff %}<a href="/admin/"><svg class="ic"><use href="#i-sliders"/></svg>Administration</a>{% endif %}
     </nav>
     <div class="sidebar-bas">

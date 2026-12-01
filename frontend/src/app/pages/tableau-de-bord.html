@@ -1,0 +1,294 @@
+<div class="page-tete">
+  <div>
+    <h1>Tableau de bord</h1>
+    <p>Capteur {{ carte() }} · plage normale {{ conf()?.temp_min }}–{{ conf()?.temp_max }} °C · escalade au compteur
+      {{ conf()?.seuil_op1 }} / {{ conf()?.seuil_op2 }} / {{ conf()?.seuil_op3 }}</p>
+  </div>
+  <div class="outils">
+    <span class="badge b-bleu temps-reel" [class.on]="tempsReel()" title="Abonnement MQTT sur WebSocket">Temps réel</span>
+    @if (etat(); as e) {
+      <span class="badge" [class.b-vert]="e.capteur.en_ligne" [class.b-rouge]="!e.capteur.en_ligne">
+        <span class="point"></span>{{ e.capteur.en_ligne ? 'Capteur en ligne' : 'Capteur hors ligne' }}</span>
+    } @else {
+      <span class="badge b-gris">Capteur</span>
+    }
+    <span class="badge b-gris num" title="Actualisation automatique toutes les 5 s">
+      <svg class="ic"><use href="#i-clock" /></svg>{{ maj() }}</span>
+    <button (click)="basculerSon()" [class.primaire]="sonActif()">
+      <svg class="ic"><use [attr.href]="sonActif() ? '#i-bell' : '#i-bell-off'" /></svg>
+      {{ sonActif() ? 'Alarme activée' : 'Alarme sonore' }}</button>
+  </div>
+</div>
+
+<!-- Bandeau d'etat -->
+@if (etat(); as e) {
+  @if (e.incident; as inc) {
+    <div id="bandeau" class="n{{ niveauBandeau() }}">
+      <span class="texte"><svg class="ic"><use href="#i-alert" /></svg>
+        <span><strong>Incident n°{{ inc.id }} · {{ NIVEAUX[niveauBandeau()] }}</strong> · depuis {{ inc.duree }}
+          <span class="petit"> · {{ inc.nb_mesures }} mesure(s) hors plage, {{ fmt(inc.temp_min_obs) }} à {{ fmt(inc.temp_max_obs, ' °C') }}</span></span></span>
+      <span class="actions">
+        @if (inc.accuse) {
+          <span class="badge b-vert">Pris en charge · {{ inc.accuse_par }}</span>
+        } @else if (e.utilisateur.peut_agir_incident) {
+          <button class="danger" (click)="accuser(inc.id)" [disabled]="envoi()"><svg class="ic"><use href="#i-hand" /></svg>Accuser réception</button>
+        } @else if (e.utilisateur.peut_agir) {
+          <span class="badge b-gris"><svg class="ic"><use href="#i-lock" /></svg>Intervention à partir du niveau {{ e.utilisateur.niveau_operateur }}</span>
+        } @else {
+          <a class="bouton" routerLink="/connexion" [queryParams]="{ suivant: '/' }"><svg class="ic"><use href="#i-login" /></svg>Se connecter</a>
+        }
+        <a class="bouton" [routerLink]="['/journal', inc.id]">Détails <svg class="ic"><use href="#i-arrow" /></svg></a>
+      </span>
+    </div>
+  } @else {
+    <div id="bandeau" class="ok">
+      <span class="texte"><svg class="ic"><use href="#i-check" /></svg>
+        <span><strong>Conforme</strong> · température dans la plage normale
+          @if (e.dernier_incident_clos; as clos) {
+            <span class="petit"> · dernier incident n°{{ clos.id }}, durée {{ clos.duree }}</span>
+          }</span></span>
+      <span class="actions"><a class="bouton" routerLink="/journal">Journal <svg class="ic"><use href="#i-arrow" /></svg></a></span>
+    </div>
+  }
+} @else {
+  <div id="bandeau" class="ok"><span class="texte"><svg class="ic"><use href="#i-clock" /></svg>Chargement des mesures…</span></div>
+}
+
+<!-- Indicateurs -->
+<div class="kpis">
+  <div class="kpi" [class.alerte]="horsPlage()">
+    <div class="libelle"><svg class="ic"><use href="#i-thermo" /></svg>Température</div>
+    <div class="valeur">{{ fmt(derniere()?.temp, ' °C') }}</div>
+    <div class="detail">
+      @if (derniere()) {
+        @if (horsPlage()) { <span class="badge b-rouge">Hors plage</span> } @else { <span class="badge b-vert">Dans la plage</span> }
+      }
+    </div>
+  </div>
+  <div class="kpi">
+    <div class="libelle"><svg class="ic"><use href="#i-droplet" /></svg>Humidité relative</div>
+    <div class="valeur">{{ fmt(derniere()?.hum, ' %', 0) }}</div>
+    <div class="jauge-lin"><i [style.width.%]="derniere()?.hum ?? 0" style="background: var(--hum)"></i></div>
+  </div>
+  <div class="kpi" [class.alerte]="(derniere()?.compteur ?? 0) > 0">
+    <div class="libelle"><svg class="ic"><use href="#i-alert" /></svg>Compteur</div>
+    <div class="valeur">{{ derniere()?.compteur ?? '--' }}</div>
+    <div class="detail">mesures hors plage consécutives</div>
+  </div>
+  <div class="kpi" [class.alerte]="(stats()?.conformite_pct ?? 100) < 90">
+    <div class="libelle"><svg class="ic"><use href="#i-check" /></svg>Conformité 24 h</div>
+    <div class="valeur">{{ fmt(stats()?.conformite_pct, ' %') }}</div>
+    <div class="jauge-lin"><i [style.width.%]="stats()?.conformite_pct ?? 0" style="background: var(--ok)"></i></div>
+  </div>
+  <div class="kpi" title="Mean Kinetic Temperature (USP 1079) : moyenne pondérée par l'équation d'Arrhenius">
+    <div class="libelle"><svg class="ic"><use href="#i-activity" /></svg>MKT 24 h</div>
+    <div class="valeur">{{ fmt(stats()?.mkt, ' °C') }}</div>
+    <div class="detail">température cinétique moyenne</div>
+  </div>
+</div>
+
+<div class="rangee">
+  <!-- Jauge -->
+  <section class="panneau">
+    <div class="panneau-tete"><h2>Température actuelle</h2>
+      <span class="aide">{{ derniere() ? fmtDateHeure(derniere()!.dt) : '--' }}</span></div>
+    <div class="panneau-corps jauge">
+      <svg viewBox="0 0 220 132" role="img" aria-label="Jauge de température">
+        <path class="piste" d="M 20 110 A 90 90 0 0 1 200 110" />
+        <path class="zone" d="M 6 110 A 104 104 0 0 1 214 110"
+              [attr.stroke-dasharray]="jauge().zoneDash" [attr.stroke-dashoffset]="jauge().zoneOffset" />
+        <path class="remplie" d="M 20 110 A 90 90 0 0 1 200 110"
+              [attr.stroke-dasharray]="ARC" [attr.stroke-dashoffset]="jauge().offset"
+              [attr.stroke]="horsPlage() ? 'var(--crit)' : 'var(--accent)'" />
+        <g class="aiguille" [style.transform]="'rotate(' + jauge().angle + 'deg)'">
+          <line x1="110" y1="110" x2="110" y2="40" stroke="var(--text)" stroke-width="2.5" stroke-linecap="round" />
+        </g>
+        <circle cx="110" cy="110" r="5" fill="var(--text)" />
+        <text class="graduation" x="12" y="127">{{ jauge().lo }}°</text>
+        <text class="graduation" x="192" y="127">{{ jauge().hi }}°</text>
+      </svg>
+      <div class="valeur" [style.color]="horsPlage() ? 'var(--crit)' : 'var(--text)'">{{ fmt(derniere()?.temp, ' °C') }}</div>
+      <div class="infos" style="justify-content: center">
+        <span [class.vieux]="muet()" id="depuis">{{ depuis() }}</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Analyse predictive + escalade -->
+  <section class="panneau">
+    <div class="panneau-tete"><h2><svg class="ic"><use href="#i-trend" /></svg>Analyse prédictive</h2>
+      <span class="aide">régression linéaire sur la série récente</span></div>
+    <div class="panneau-corps">
+      <div class="prev">
+        <div>
+          <div class="prev-titre">{{ prevision().titre }}</div>
+          <div class="petit">{{ prevision().texte }}</div>
+        </div>
+        <span class="prev-tendance {{ prevision().classe }}">
+          <svg class="ic" [style.transform]="'rotate(' + prevision().angle + 'deg)'"><use href="#i-arrow" /></svg></span>
+      </div>
+      <div class="chiffres">
+        <div><span>Pente</span><b>{{ prevision().pente }}</b></div>
+        <div><span>Fiabilité (R²)</span><b>{{ prevision().r2 }}</b></div>
+        <div><span>Projection à 30 min</span><b>{{ prevision().p30 }}</b></div>
+        <div><span>MKT 24 h</span><b>{{ fmt(stats()?.mkt, ' °C') }}</b></div>
+      </div>
+      @if (etat()?.prevision?.anomalie) {
+        <div class="anomalie" style="display: block">Anomalie capteur : {{ etat()?.prevision?.anomalie_texte }}</div>
+      }
+
+      <div style="margin-top: 18px">
+        <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 10px">
+          <b style="font-size: 13px">Escalade des opérateurs</b><span class="petit">{{ escaladeTexte() }}</span>
+        </div>
+        <div class="escalade-ligne">
+          @for (o of operateurs(); track o.niveau) {
+            <div class="etape e{{ o.niveau }}" [class.on]="o.actif">
+              <b>op{{ o.niveau }} · {{ o.libelle }}</b><small>compteur ≥ {{ o.seuil }}</small>
+              @if (o.noms) { <span class="noms-op">{{ o.noms }}</span> }
+            </div>
+          }
+        </div>
+        <div class="progression"><i [style.width.%]="progressionEscalade()"></i></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- Graphe de temperature -->
+<section class="panneau">
+  <div class="panneau-tete"><h2><svg class="ic"><use href="#i-thermo" /></svg>Évolution de la température</h2>
+    <div class="segment">
+      @for (n of [20, 60, 200]; track n) {
+        <button [class.actif]="nGraphe() === n" (click)="changerPeriode(n)">{{ n === 200 ? '200 mesures' : n }}</button>
+      }
+    </div>
+  </div>
+  <div class="panneau-corps">
+    <div class="graphe">
+      <canvas #grapheTemp role="img" aria-label="Courbe des dernières températures"
+              (mousemove)="survol($event)" (mouseleave)="bulle.set(null)"></canvas>
+      @if (bulle(); as b) {
+        <div id="bulle" style="opacity: 1" [style.left.px]="b.x" [style.top.px]="b.y">
+          <b>{{ fmt(b.m.temp, ' °C') }}</b> · {{ fmt(b.m.hum, ' %', 0) }}<br /><span class="petit">{{ fmtDateHeure(b.m.dt) }}</span>
+        </div>
+      }
+    </div>
+    <div class="legende"><span><i style="background: var(--ok-soft); border: 1px solid var(--ok)"></i>Plage normale</span>
+      <span><i style="background: var(--accent)"></i>Température</span><span><i style="background: var(--crit)"></i>Mesure hors plage</span></div>
+  </div>
+</section>
+
+<div class="grille-2 bloc">
+  <section class="panneau">
+    <div class="panneau-tete"><h2><svg class="ic"><use href="#i-droplet" /></svg>Évolution de l'humidité</h2>
+      <span class="aide num">{{ resumeHumidite() }}</span></div>
+    <div class="panneau-corps"><div class="graphe petit-g"><canvas #grapheHum role="img" aria-label="Courbe des dernières humidités"></canvas></div></div>
+  </section>
+  <section class="panneau">
+    <div class="panneau-tete"><h2><svg class="ic"><use href="#i-alert" /></svg>Incidents par jour</h2>
+      <span class="aide num">{{ resumeIncidents() }}</span></div>
+    <div class="panneau-corps">
+      <div class="graphe petit-g"><canvas #grapheInc role="img" aria-label="Nombre d'incidents par jour sur 14 jours"
+                                          (mousemove)="survolBarres($event)"></canvas></div>
+      <div class="legende"><span><i style="background: var(--warn)"></i>Alerte</span><span><i style="background: var(--sev)"></i>Sévère</span>
+        <span><i style="background: var(--crit)"></i>Critique</span></div>
+    </div>
+  </section>
+</div>
+
+<div class="grille-2 bloc">
+  <!-- LED -->
+  <section class="panneau">
+    <div class="panneau-tete"><h2><svg class="ic"><use href="#i-bulb" /></svg>Actionneur LED</h2>
+      <span class="aide"><code>{{ etat()?.mqtt?.topic_led || 'devices/esp8266-001/cmd/led' }}</code></span></div>
+    <div class="panneau-corps">
+      <div class="led">
+        <span class="led-voyant" [class.on]="led().allumee" aria-hidden="true"></span>
+        <div class="led-info"><b>{{ led().titre }}</b><div class="petit">{{ led().detail }}</div></div>
+        <div style="display: flex; gap: 8px">
+          <button (click)="commanderLed('ON')" [disabled]="envoi()">Allumer</button>
+          <button (click)="commanderLed('OFF')" [disabled]="envoi()">Éteindre</button>
+        </div>
+      </div>
+      <div class="jumeau">
+        <svg class="ic"><use href="#i-layers" /></svg>Jumeau numérique :
+        @if (etat()?.jumeau; as j) {
+          @if (j.synchronise) { <span class="badge b-vert">Synchronisé ({{ j.desire.led }})</span> }
+          @else if (j.delta?.led) { <span class="badge b-orange">Écart : demandé {{ j.delta.led.desire }}, rapporté {{ j.delta.led.rapporte || '—' }}</span> }
+          @else { <span class="badge b-gris">Aucun état rapporté</span> }
+          @switch (j.rapporte?.statut) {
+            @case ('online') { <span class="badge b-vert">Carte en ligne</span> }
+            @case ('offline') { <span class="badge b-rouge">Carte hors ligne</span> }
+            @default { <span class="badge b-gris">Statut inconnu</span> }
+          }
+          @if (j.rapporte?.dernier_broker) { <span class="badge b-gris">via {{ j.rapporte.dernier_broker }}</span> }
+        } @else {
+          <span class="badge b-gris">en attente de la carte</span>
+        }
+      </div>
+    </div>
+  </section>
+
+  <!-- Brokers -->
+  <section class="panneau">
+    <div class="panneau-tete"><h2><svg class="ic"><use href="#i-server" /></svg>Brokers MQTT</h2>
+      <span class="aide">{{ resumeBrokers() }}</span></div>
+    <div class="panneau-corps">
+      <div class="brokers">
+        @for (b of etat()?.brokers; track b.nom) {
+          <div class="broker">
+            <span class="nom">{{ b.libelle }}</span>
+            <span class="badge" [class.b-vert]="b.connecte" [class.b-rouge]="!b.connecte"><span class="point"></span>{{ b.connecte ? 'Connecté' : 'Hors ligne' }}</span>
+            <span class="hote">{{ b.hote }}:{{ b.port }}{{ b.tls ? ' · TLS' : '' }}</span><span></span>
+            <div class="mesures">
+              <span>Latence <b>{{ b.latence_ms === null ? '--' : (b.latence_ms | number: '1.0-0') + ' ms' }}</b></span>
+              <span>Messages <b>{{ b.nb_messages }}</b></span>
+              <span>Activité <b>{{ activite(b.derniere_activite_il_y_a_s) }}</b></span>
+            </div>
+          </div>
+        } @empty {
+          <div class="petit">{{ etat()?.mqtt && !etat()?.mqtt?.actif ? 'Site en ligne : lancer le pont MQTT sur le poste local.'
+            : 'Lancer le subscriber : python manage.py mqtt_subscriber' }}</div>
+        }
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="grille-2 bloc">
+  <section class="panneau">
+    <div class="panneau-tete"><h2><svg class="ic"><use href="#i-list" /></svg>Dernières mesures</h2>
+      <a routerLink="/journal" class="aide">Journal des incidents</a></div>
+    <div class="defile">
+      <table>
+        <thead><tr><th>N°</th><th>Heure</th><th class="n">Temp.</th><th class="n">Hum.</th><th class="c">Incident</th>
+          <th class="c">Compteur</th><th class="c">op1</th><th class="c">op2</th><th class="c">op3</th></tr></thead>
+        <tbody>
+          @for (x of dernieresMesures(); track x.id) {
+            <tr [class.alerte]="x.incident">
+              <td>{{ x.id }}</td><td>{{ fmtHeure(x.dt) }}</td><td class="n">{{ fmt(x.temp, ' °C') }}</td>
+              <td class="n">{{ fmt(x.hum, ' %', 0) }}</td><td class="c">{{ x.incident ? 1 : 0 }}</td><td class="c">{{ x.compteur }}</td>
+              <td class="c">{{ x.op1 ? 1 : 0 }}</td><td class="c">{{ x.op2 ? 1 : 0 }}</td><td class="c">{{ x.op3 ? 1 : 0 }}</td>
+            </tr>
+          } @empty {
+            <tr><td colspan="9" class="vide">{{ etat() ? 'Aucune mesure reçue.' : 'Chargement…' }}</td></tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <section class="panneau">
+    <div class="panneau-tete"><h2><svg class="ic"><use href="#i-activity" /></svg>Statistiques 24 h</h2></div>
+    <div class="panneau-corps">
+      <div class="stats">
+        <div><span>Température minimale</span><b>{{ fmt(stats()?.temp_min, ' °C') }}</b></div>
+        <div><span>Température maximale</span><b>{{ fmt(stats()?.temp_max, ' °C') }}</b></div>
+        <div><span>Température moyenne</span><b>{{ fmt(stats()?.temp_moy, ' °C') }}</b></div>
+        <div><span>Mesures</span><b>{{ stats()?.nb_mesures ?? '--' }}</b></div>
+        <div><span>Incidents</span><b>{{ stats()?.nb_incidents ?? '--' }}</b></div>
+        <div><span>Conformité</span><b>{{ fmt(stats()?.conformite_pct, ' %') }}</b></div>
+      </div>
+    </div>
+  </section>
+</div>

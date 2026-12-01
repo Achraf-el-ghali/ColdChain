@@ -251,7 +251,7 @@ class PagesEtApiTests(BaseColdChain):
     def test_pages(self):
         self.poster(11)
         inc = Incident.objects.get()
-        for url in ("/", "/journal/", f"/journal/{inc.pk}/", "/connexion/",
+        for url in ("/classique/", "/api/dashboard/", "/journal/", f"/journal/{inc.pk}/", "/connexion/",
                     "/journal/?statut=ouverts"):
             self.assertEqual(self.client.get(url).status_code, 200, url)
 
@@ -569,7 +569,7 @@ class ObservabiliteEtPwaTests(BaseColdChain):
         self.assertEqual(manifeste["display"], "standalone")
         self.assertIn("javascript", self.client.get("/sw.js")["Content-Type"])
         self.assertIn("svg", self.client.get("/icone.svg")["Content-Type"])
-        self.assertContains(self.client.get("/"), 'rel="manifest"')
+        self.assertContains(self.client.get("/classique/"), 'rel="manifest"')
 
     def test_proprietes_mqtt5(self):
         props = services.proprietes_mqtt5("dashboard", 300)
@@ -703,3 +703,61 @@ class GrapheIncidentsTests(BaseColdChain):
         aujourd_hui = jours[-1]
         self.assertEqual(aujourd_hui["nb"], 2)
         self.assertEqual(aujourd_hui["niveau_max"], 2)
+
+
+class FrontAngularTests(BaseColdChain):
+    """API utilisee par le front Angular (frontend/, servi sur /app/)."""
+
+    def setUp(self):
+        super().setUp()
+        self.op1 = self.operateur("op1", 1)
+        self.op2 = self.operateur("op2", 2)
+        self.poster(11)                                  # incident niveau 1
+        self.inc = Incident.objects.get()
+
+    def test_racine_redirige_vers_angular(self):
+        self.assertRedirects(self.client.get("/"), "/app/", fetch_redirect_response=False)
+        rep = self.client.get("/app/journal/3")        # route Angular -> index.html (ou 503)
+        self.assertIn(rep.status_code, (200, 503))
+
+    def test_connexion_et_moi(self):
+        self.assertFalse(self.client.get("/api/auth/moi/").json()["connecte"])
+        rep = self.client.post("/api/auth/connexion/", {"username": "op1", "password": "faux"},
+                               content_type="application/json")
+        self.assertEqual(rep.status_code, 400)
+        rep = self.client.post("/api/auth/connexion/",
+                               {"username": "op1", "password": "Mdp-de-test-123"},
+                               content_type="application/json")
+        self.assertEqual(rep.json()["niveau_operateur"], 1)
+        self.assertTrue(self.client.get("/api/auth/moi/").json()["peut_agir"])
+        self.client.post("/api/auth/deconnexion/")
+        self.assertFalse(self.client.get("/api/auth/moi/").json()["connecte"])
+
+    def test_journal(self):
+        d = self.client.get("/api/journal/").json()
+        self.assertEqual([i["id"] for i in d["incidents"]], [self.inc.pk])
+        self.assertEqual(d["incidents"][0]["nb_commentaires"], 0)
+        self.assertEqual(self.client.get("/api/journal/?statut=clos").json()["incidents"], [])
+
+    def test_page_incident_selon_le_niveau(self):
+        self.client.force_login(self.op2)
+        d = self.client.get(f"/api/incidents/{self.inc.pk}/page/").json()
+        self.assertFalse(d["peut_agir_incident"])
+        self.assertIn("niveau 2", d["raison_refus"])
+        self.assertEqual(len(d["operateurs"]), 3)
+        self.client.force_login(self.op1)
+        self.client.post(f"/api/incidents/{self.inc.pk}/commentaires/", {"texte": "Porte ouverte"},
+                         content_type="application/json")
+        d = self.client.get(f"/api/incidents/{self.inc.pk}/page/").json()
+        self.assertTrue(d["peut_agir_incident"])
+        self.assertTrue(d["commentaires"][0]["modifiable"])
+        self.assertEqual(d["commentaires"][0]["niveau"], 1)
+
+    def test_archiver_puis_desarchiver(self):
+        self.poster(5)                                   # fin de l'incident
+        self.client.force_login(self.op1)
+        self.assertEqual(self.client.post("/api/journal/archiver-termines/").json()["archives"], 1)
+        self.assertEqual(len(self.client.get("/api/journal/?archives=1").json()["incidents"]), 1)
+        self.client.post(f"/api/incidents/{self.inc.pk}/desarchiver/")
+        self.inc.refresh_from_db()
+        self.assertFalse(self.inc.archive)

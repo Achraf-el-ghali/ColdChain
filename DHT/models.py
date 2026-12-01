@@ -227,6 +227,7 @@ class Commentaire(models.Model):
                                on_delete=models.SET_NULL)
     texte = models.TextField(max_length=2000)
     cree_le = models.DateTimeField(auto_now_add=True)
+    modifie_le = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["cree_le"]

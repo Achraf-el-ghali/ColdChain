@@ -25,6 +25,22 @@
   .frise .vert { border-color: var(--vert); } .frise .bleu { border-color: var(--bleu); }
   .frise b { display: block; } .frise p { margin: 2px 0 0; color: var(--gris); font-size: .9rem; white-space: pre-wrap; }
   .grille div { transition: transform .2s; } .grille div:hover { transform: translateY(-2px); }
+  /* Operateurs affiches selon le niveau de l'incident (etape 1 du TP) */
+  .operateurs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .op-carte { background: var(--tuile); border: 1px solid var(--bord); border-radius: 14px; padding: 14px;
+              position: relative; transition: opacity .3s, transform .2s; }
+  .op-carte.inactif { opacity: .45; filter: grayscale(.6); }
+  .op-carte.actif { border-color: var(--orange); box-shadow: 0 0 0 3px var(--orange-fond); }
+  .op-carte.n2.actif, .op-carte.n3.actif { border-color: var(--rouge); box-shadow: 0 0 0 3px var(--rouge-fond); }
+  .op-carte.moi { outline: 2px dashed var(--bleu); outline-offset: 3px; }
+  .op-carte h3 { margin: 0 0 4px; font-size: 1rem; display: flex; justify-content: space-between; align-items: center; }
+  .op-carte .noms { color: var(--gris); font-size: .85rem; min-height: 1.2em; }
+  .commentaire .entete-com { display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 4px; }
+  .commentaire details { margin-top: 6px; }
+  .commentaire details summary { cursor: pointer; color: var(--bleu); font-size: .82rem; list-style: none; display: inline; }
+  .commentaire .actions { display: flex; gap: 6px; }
+  .commentaire .actions button { padding: 3px 9px; font-size: .8rem; }
+  @media (max-width: 760px) { .operateurs { grid-template-columns: 1fr; } }
   @media (max-width: 760px) { .grille { grid-template-columns: 1fr 1fr; } .deux { grid-template-columns: 1fr; } }
 </style>
 {% endblock %}
@@ -62,6 +78,23 @@
 </section>
 
 <section class="carte">
+  <h2>👥 Opérateurs sollicités</h2>
+  <p class="sous-titre">Un opérateur intervient à partir de son niveau : op1 dès l'alerte, op2 au niveau sévère,
+    op3 au niveau critique (compteur {{ conf.seuil_op1 }} / {{ conf.seuil_op2 }} / {{ conf.seuil_op3 }}).</p>
+  <div class="operateurs">
+    {% for o in operateurs %}
+      <div class="op-carte n{{ o.niveau }} {% if o.sollicite %}actif{% else %}inactif{% endif %} {% if user.operateur.niveau == o.niveau %}moi{% endif %}">
+        <h3>op{{ o.niveau }} · {{ o.libelle }}
+          {% if o.sollicite %}<span class="badge {% if o.niveau == 1 %}b-orange{% else %}b-rouge{% endif %}">sollicité</span>{% else %}<span class="badge b-gris">pas encore</span>{% endif %}</h3>
+        <div class="noms">{% if o.noms %}{{ o.noms|join:", " }}{% else %}aucun opérateur de ce niveau{% endif %}</div>
+        <div class="petit">{% if o.prevenu_le %}prévenu le {{ o.prevenu_le|date:"d/m H:i:s" }}{% elif o.sollicite %}niveau atteint{% else %}intervient si le compteur atteint {% if o.niveau == 1 %}{{ conf.seuil_op1 }}{% elif o.niveau == 2 %}{{ conf.seuil_op2 }}{% else %}{{ conf.seuil_op3 }}{% endif %}{% endif %}</div>
+        {% if user.operateur.niveau == o.niveau %}<div class="petit" style="margin-top:6px;color:var(--bleu)">👤 c'est vous</div>{% endif %}
+      </div>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="carte">
   <h2>🕒 Chronologie</h2>
   <ol class="frise">
     {% for e in chronologie %}
@@ -84,12 +117,16 @@
         le {{ inc.accuse_le|date:"d/m/Y à H:i:s" }}<br>
         <span class="petit">Délai de prise en charge : {{ inc.delai_prise_en_charge|default_if_none:"" }}</span></p>
       <p class="petit">Un seul accusé de réception par incident (règle du cahier des charges).</p>
-    {% elif peut_agir %}
+    {% elif peut_agir_incident %}
       <p>Personne n'a encore pris cet incident en charge.</p>
       <form method="post">{% csrf_token %}
         <input type="hidden" name="action" value="accuser">
         <button class="danger" type="submit">✋ J'accuse réception de l'incident</button>
       </form>
+      <p class="petit">Un seul accusé de réception par incident : le premier opérateur qui coche le prend en charge.</p>
+    {% elif peut_agir %}
+      <p><span class="badge b-gris">🔒 pas encore votre niveau</span></p>
+      <p class="petit">{{ raison_refus }}</p>
     {% else %}
       <p><span class="badge b-orange">à faire</span></p>
       <p><a class="bouton primaire" href="/connexion/?next={{ request.path|urlencode }}">Se connecter pour accuser réception</a></p>
@@ -100,19 +137,38 @@
     <h2>Commentaires des opérateurs ({{ commentaires|length }})</h2>
     {% for c in commentaires %}
       <div class="commentaire">
-        <div class="petit">👤 {{ c.auteur.get_full_name|default:c.auteur.username|default:"compte supprimé" }} – {{ c.cree_le|date:"d/m/Y H:i" }}</div>
+        <div class="entete-com">
+          <span class="petit">👤 {{ c.auteur.get_full_name|default:c.auteur.username|default:"compte supprimé" }}
+            {% if c.auteur.operateur %}<span class="badge b-bleu">Op{{ c.auteur.operateur.niveau }}</span>{% elif c.auteur.is_superuser %}<span class="badge b-gris">admin</span>{% endif %}
+            – {{ c.cree_le|date:"d/m/Y H:i" }}{% if c.modifie_le %} · <i>modifié {{ c.modifie_le|date:"d/m H:i" }}</i>{% endif %}</span>
+        </div>
         <p>{{ c.texte }}</p>
+        {% if c.auteur_id == user.pk or user.is_superuser %}
+          <details>
+            <summary>✏️ Modifier / supprimer</summary>
+            <form method="post" style="margin-top:8px">{% csrf_token %}
+              <input type="hidden" name="commentaire_id" value="{{ c.pk }}">
+              <textarea name="texte" maxlength="2000">{{ c.texte }}</textarea>
+              <div class="actions">
+                <button type="submit" name="action" value="modifier_commentaire" class="primaire">Enregistrer</button>
+                <button type="submit" name="action" value="supprimer_commentaire" onclick="return confirm('Supprimer ce commentaire ?')">Supprimer</button>
+              </div>
+            </form>
+          </details>
+        {% endif %}
       </div>
     {% empty %}
       <p class="petit">Aucun commentaire.</p>
     {% endfor %}
-    {% if peut_agir %}
+    {% if peut_agir_incident %}
       <form method="post">{% csrf_token %}
         <input type="hidden" name="action" value="commenter">
         <label for="texte" class="petit">Ajouter au journal (ex. « Journalisation aujourd'hui à 7 h : porte du frigo ouverte, refermée à 7 h 20 »)</label>
         <textarea id="texte" name="texte" maxlength="2000" required></textarea>
         <button class="primaire" type="submit">Ajouter le commentaire</button>
       </form>
+    {% elif peut_agir %}
+      <p class="petit">🔒 {{ raison_refus }}</p>
     {% elif not user.is_authenticated %}
       <p class="petit"><a href="/connexion/?next={{ request.path|urlencode }}">Connectez-vous</a> pour écrire un commentaire.</p>
     {% endif %}

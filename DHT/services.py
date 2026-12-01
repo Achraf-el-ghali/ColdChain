@@ -297,6 +297,29 @@ def peut_agir(user) -> bool:
     return bool(op and op.actif)
 
 
+def peut_agir_sur(user, incident: Incident) -> bool:
+    """Affichage conditionnel des operateurs (etape 1 du TP du professeur) :
+    un operateur n'intervient sur un incident que lorsque celui-ci a atteint
+    SON niveau (op1 des l'alerte, op2 au niveau severe, op3 au niveau critique).
+    L'administrateur peut toujours agir."""
+    if not peut_agir(user):
+        return False
+    if user.is_superuser or user.is_staff:
+        return True
+    return incident.niveau >= user.operateur.niveau
+
+
+def raison_refus(user, incident: Incident) -> str:
+    if not getattr(user, "is_authenticated", False):
+        return "Connexion requise."
+    if not peut_agir(user):
+        return "Reserve aux operateurs et a l'administrateur."
+    n = user.operateur.niveau
+    return (f"L'operateur {n} intervient a partir du niveau {n} "
+            f"({LIBELLES_NIVEAU[n]}) ; cet incident est au niveau {incident.niveau} "
+            f"({LIBELLES_NIVEAU.get(incident.niveau, '?')}).")
+
+
 def accuser_reception(incident: Incident, user, prevenir: bool = True) -> Incident:
     """Accuse de reception : UNE seule fois par incident (regle du professeur)."""
     with transaction.atomic():
@@ -336,6 +359,8 @@ def accuse_depuis_telegram(chat_id: str, donnees: str) -> str:
     if op is None:
         return (f"Compte opérateur introuvable pour le chat_id {chat_id}. "
                 f"Demandez à l'administrateur de l'ajouter dans Cold Chain.")
+    if not peut_agir_sur(op.user, incident):
+        return raison_refus(op.user, incident)
     try:
         accuser_reception(incident, op.user)
     except DejaAccuse as e:
@@ -343,6 +368,39 @@ def accuse_depuis_telegram(chat_id: str, donnees: str) -> str:
         nom = (par.get_full_name() or par.get_username()) if par else "?"
         return f"Incident n°{incident.pk} déjà pris en charge par {nom}."
     return f"Merci {op.nom_complet} : accusé de réception enregistré pour l'incident n°{incident.pk}."
+
+
+def modifier_commentaire(commentaire: Commentaire, user, texte: str) -> Commentaire:
+    """Chaque operateur ne modifie QUE ses propres commentaires (l'admin peut tout moderer)."""
+    if not (commentaire.auteur_id == user.pk or user.is_superuser):
+        raise PermissionError("Vous ne pouvez modifier que vos propres commentaires.")
+    texte = (texte or "").strip()
+    if not texte:
+        raise ValueError("Le commentaire est vide.")
+    commentaire.texte = texte[:2000]
+    commentaire.modifie_le = timezone.now()
+    commentaire.save(update_fields=["texte", "modifie_le"])
+    return commentaire
+
+
+def supprimer_commentaire(commentaire: Commentaire, user) -> None:
+    if not (commentaire.auteur_id == user.pk or user.is_superuser):
+        raise PermissionError("Vous ne pouvez supprimer que vos propres commentaires.")
+    commentaire.delete()
+
+
+def operateurs_par_niveau(incident: Optional[Incident] = None) -> List[dict]:
+    """Les 3 niveaux d'operateurs, et pour un incident : sollicite ou non, et quand."""
+    liste = []
+    for n in (1, 2, 3):
+        ops = Operateur.objects.filter(actif=True, niveau=n).select_related("user")
+        notif = (incident.notifications.filter(type="alerte", niveau=n).order_by("cree_le").first()
+                 if incident is not None else None)
+        liste.append({"niveau": n, "libelle": LIBELLES_NIVEAU[n],
+                      "noms": [op.nom_complet for op in ops],
+                      "sollicite": incident is not None and incident.niveau >= n,
+                      "prevenu_le": notif.cree_le if notif else None})
+    return liste
 
 
 def ajouter_commentaire(incident: Incident, user, texte: str) -> Commentaire:

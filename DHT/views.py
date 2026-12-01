@@ -122,6 +122,24 @@ def journal_detail(request, pk):
         if not peut:
             return HttpResponseForbidden("Reserve aux operateurs et a l'administrateur.")
         action = request.POST.get("action")
+        if action in ("accuser", "commenter") and not services.peut_agir_sur(request.user, inc):
+            messages.warning(request, services.raison_refus(request.user, inc))
+            return redirect("journal_detail", pk=inc.pk)
+        if action in ("modifier_commentaire", "supprimer_commentaire"):
+            from .models import Commentaire
+
+            com = get_object_or_404(Commentaire, pk=request.POST.get("commentaire_id"),
+                                    incident=inc)
+            try:
+                if action == "supprimer_commentaire":
+                    services.supprimer_commentaire(com, request.user)
+                    messages.success(request, "Commentaire supprime.")
+                else:
+                    services.modifier_commentaire(com, request.user, request.POST.get("texte"))
+                    messages.success(request, "Commentaire modifie.")
+            except (PermissionError, ValueError) as e:
+                messages.error(request, str(e))
+            return redirect("journal_detail", pk=inc.pk)
         if action == "accuser":
             try:
                 services.accuser_reception(inc, request.user)
@@ -159,6 +177,10 @@ def journal_detail(request, pk):
         "commentaires": commentaires,
         "notifications": notifications,
         "chronologie": _chronologie(inc, commentaires, notifications),
+        "operateurs": services.operateurs_par_niveau(inc),
+        "peut_agir_incident": services.peut_agir_sur(request.user, inc),
+        "raison_refus": services.raison_refus(request.user, inc)
+        if peut and not services.peut_agir_sur(request.user, inc) else "",
         "peut_agir": peut,
         "conf": Configuration.get(),
     })

@@ -126,7 +126,11 @@ def etat(request):
             "nom": (user.get_full_name() or user.get_username()) if user.is_authenticated
             else None,
             "peut_agir": services.peut_agir(user),
+            "peut_agir_incident": bool(ouvert) and services.peut_agir_sur(user, ouvert),
+            "niveau_operateur": user.operateur.niveau
+            if user.is_authenticated and hasattr(user, "operateur") else None,
         },
+        "operateurs": services.operateurs_par_niveau(ouvert),
     })
 
 
@@ -176,6 +180,9 @@ def incident_accuser(request, pk):
     if refus:
         return refus
     inc = get_object_or_404(Incident, pk=pk)
+    if not services.peut_agir_sur(request.user, inc):
+        return Response({"erreur": services.raison_refus(request.user, inc)},
+                        status=status.HTTP_403_FORBIDDEN)
     try:
         inc = services.accuser_reception(inc, request.user)
     except services.DejaAccuse as e:
@@ -191,6 +198,9 @@ def incident_commenter(request, pk):
     if refus:
         return refus
     inc = get_object_or_404(Incident, pk=pk)
+    if not services.peut_agir_sur(request.user, inc):
+        return Response({"erreur": services.raison_refus(request.user, inc)},
+                        status=status.HTTP_403_FORBIDDEN)
     try:
         com = services.ajouter_commentaire(inc, request.user, request.data.get("texte", ""))
     except ValueError as e:
@@ -410,3 +420,48 @@ def metriques_prometheus(request):
                  b["nb_messages"], "counter", etiq)
     return HttpResponse("\n".join(lignes) + "\n",
                         content_type="text/plain; version=0.0.4; charset=utf-8")
+
+
+
+@api_view(['PATCH', 'DELETE'])
+def commentaire(request, pk):
+    """Modifier (PATCH {"texte": ...}) ou supprimer SON commentaire."""
+    from .models import Commentaire
+
+    refus = _refus_si_non_autorise(request)
+    if refus:
+        return refus
+    com = get_object_or_404(Commentaire, pk=pk)
+    try:
+        if request.method == "DELETE":
+            services.supprimer_commentaire(com, request.user)
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        services.modifier_commentaire(com, request.user, request.data.get("texte", ""))
+    except PermissionError as e:
+        return Response({"erreur": str(e)}, status=status.HTTP_403_FORBIDDEN)
+    except ValueError as e:
+        return Response({"erreur": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response(CommentaireSerializer(com).data)
+
+
+@api_view(['GET'])
+def stats_incidents(request):
+    """Incidents par jour (graphe) : nombre, duree totale, niveau maximal."""
+    from datetime import timedelta as _td
+
+    try:
+        jours = min(max(int(request.GET.get("jours", 14)), 1), 90)
+    except ValueError:
+        jours = 14
+    aujourd_hui = timezone.localdate()
+    debut = aujourd_hui - _td(days=jours - 1)
+    resultat = {(debut + _td(days=i)).isoformat(): {"nb": 0, "duree_min": 0.0, "niveau_max": 0}
+                for i in range(jours)}
+    for inc in Incident.objects.filter(debut__date__gte=debut):
+        cle = timezone.localtime(inc.debut).date().isoformat()
+        if cle in resultat:
+            r = resultat[cle]
+            r["nb"] += 1
+            r["duree_min"] = round(r["duree_min"] + inc.duree.total_seconds() / 60, 1)
+            r["niveau_max"] = max(r["niveau_max"], inc.niveau)
+    return Response({"jours": [{"date": d, **v} for d, v in resultat.items()]})

@@ -32,6 +32,8 @@ urlpatterns = [
     path("api/incidents/<int:pk>/commentaires/", api.incident_commenter,
          name='api_commenter'),
     path("api/incidents/<int:pk>/archiver/", api.incident_archiver, name='api_archiver'),
+    path("api/commentaires/<int:pk>/", api.commentaire, name='api_commentaire'),
+    path("api/stats/incidents/", api.stats_incidents, name='api_stats_incidents'),
 
     # --- LED de la carte par MQTT (memes adresses que le TP MQTT) ---
     path("api/led/", api.led, name='api_led'),                 # POST {"etat": "ON"} ou GET ?cmd=ON

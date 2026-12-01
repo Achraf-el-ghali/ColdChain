@@ -88,24 +88,24 @@ def _chronologie(inc, commentaires, notifications):
     def nom(u):
         return (u.get_full_name() or u.get_username()) if u else "?"
 
-    evts = [(inc.debut, "🚨", "rouge", "Début de l'incident",
+    evts = [(inc.debut, "alert", "rouge", "Début de l'incident",
              f"Première mesure hors plage ({inc.temp_max_obs} °C max observée)")]
     vus = set()
     for n in notifications:
         if n.type == "alerte" and n.niveau not in vus:
             vus.add(n.niveau)
-            evts.append((n.cree_le, "📣", "orange", f"Escalade niveau {n.niveau}",
+            evts.append((n.cree_le, "bell", "orange", f"Escalade niveau {n.niveau}",
                          f"Opérateur {n.niveau} prévenu ({n.get_canal_display()})"))
     if inc.accuse_le:
-        evts.append((inc.accuse_le, "✋", "vert", "Accusé de réception",
+        evts.append((inc.accuse_le, "hand", "vert", "Accusé de réception",
                      f"Pris en charge par {nom(inc.accuse_par)}"))
     for c in commentaires:
-        evts.append((c.cree_le, "💬", "bleu", f"Commentaire de {nom(c.auteur)}", c.texte))
+        evts.append((c.cree_le, "message", "bleu", f"Commentaire de {nom(c.auteur)}", c.texte))
     if inc.fin:
-        evts.append((inc.fin, "✅", "vert", "Retour à la normale",
+        evts.append((inc.fin, "check", "vert", "Retour à la normale",
                      f"Durée totale : {inc.duree_lisible}"))
     if inc.archive_le:
-        evts.append((inc.archive_le, "🗄️", "bleu", "Incident archivé",
+        evts.append((inc.archive_le, "archive", "bleu", "Incident archivé",
                      f"Rangé dans l'historique par {nom(inc.archive_par)}"))
     evts.sort(key=lambda e: e[0])
     return [{"quand": q, "icone": i, "couleur": c, "titre": t, "texte": x}
@@ -313,7 +313,7 @@ SERVICE_WORKER = """// Service worker Cold Chain : page hors connexion + mise en
 const CACHE = "coldchain-v1";
 const HORS_LIGNE = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>" +
   "<body style='font-family:system-ui;background:#0f1419;color:#e6eaf0;display:grid;place-items:center;height:100vh;margin:0'>" +
-  "<div style='text-align:center'><h1>❄️ Cold Chain</h1><p>Hors connexion : les mesures reviendront avec le réseau.</p></div>";
+  "<div style='text-align:center'><h1>Cold Chain</h1><p>Hors connexion : les mesures reviendront avec le réseau.</p></div>";
 self.addEventListener("install", (e) => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["/", "/icone.svg"]))); });
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener("fetch", (e) => {

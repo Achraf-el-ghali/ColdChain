@@ -3,95 +3,95 @@
 
 {% block style %}
 <style>
-  .entete { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: flex-start; }
-  .filtres { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 14px; }
-  .filtres a { text-decoration: none; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--bord);
-               color: var(--gris); background: var(--tuile); font-size: .9rem; }
-  .filtres a.actif { background: var(--bleu); border-color: var(--bleu); color: #fff; }
-  .resume { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; text-align: center; margin-bottom: 14px; }
-  .resume div { background: var(--tuile); border: 1px solid var(--bord); border-radius: 10px; padding: 10px; }
-  .resume b { display: block; font-size: 1.2rem; }
-  .resume span { color: var(--gris); font-size: .8rem; }
-  .pages { display: flex; gap: 10px; justify-content: center; margin-top: 14px; align-items: center; }
-  .resume div { transition: transform .2s; } .resume div:hover { transform: translateY(-2px); }
-  tbody tr { animation: monte .45s cubic-bezier(.2,.8,.2,1) both; }
-  tbody tr:nth-child(2) { animation-delay: .04s; } tbody tr:nth-child(3) { animation-delay: .08s; }
-  tbody tr:nth-child(4) { animation-delay: .12s; } tbody tr:nth-child(5) { animation-delay: .16s; }
-  tbody tr:nth-child(n+6) { animation-delay: .2s; }
-  tr.en-cours td:first-child { box-shadow: inset 4px 0 0 var(--rouge); }
-  @media (max-width: 600px) { .resume { grid-template-columns: 1fr 1fr; } }
+  .resume { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 16px; }
+  .resume div { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow); }
+  .resume span { display: block; color: var(--text-3); font-size: 12.5px; font-weight: 500; }
+  .resume b { display: block; font-size: 22px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .barre-outils { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .segment { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 6px; overflow: hidden; }
+  .segment a { padding: 6px 12px; font-size: 13px; color: var(--text-2); background: var(--surface); text-decoration: none; }
+  .segment a + a { border-left: 1px solid var(--border-strong); }
+  .segment a.actif { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+  .onglets { display: flex; gap: 20px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+  .onglets a { display: inline-flex; align-items: center; gap: 8px; padding: 8px 0 10px; color: var(--text-3); font-weight: 500;
+               border-bottom: 2px solid transparent; margin-bottom: -1px; text-decoration: none; }
+  .onglets a.actif { color: var(--text); border-bottom-color: var(--accent); }
+  .onglets .compte { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 0 7px; font-size: 11.5px; }
+  tr.en-cours td:first-child { box-shadow: inset 3px 0 0 var(--crit); }
+  .pages { display: flex; gap: 10px; justify-content: space-between; align-items: center; padding: 12px 18px; border-top: 1px solid var(--border); }
+  @media (max-width: 700px) { .resume { grid-template-columns: 1fr 1fr; } }
 </style>
 {% endblock %}
 
 {% block contenu %}
-<section class="carte">
-  <div class="entete">
-    <div>
-      <h1>{% if archives %}🗄️ Historique des incidents archivés{% else %}Journal des incidents{% endif %}</h1>
-      <p class="sous-titre">Un incident = mesures consécutives hors de la plage
-        {{ conf.temp_min|floatformat:"-1" }} – {{ conf.temp_max|floatformat:"-1" }} °C.
-        Début, fin, durée, accusé de réception (une fois par incident) et commentaires des opérateurs.</p>
-    </div>
-    {% if user.is_authenticated %}
-    <div class="filtres">
-      <a class="bouton" href="/export/incidents.csv">⬇ Journal (Excel)</a>
-      <a class="bouton" href="/export/mesures.csv">⬇ Mesures (Excel)</a>
-    </div>
-    {% endif %}
+<div class="page-tete">
+  <div>
+    <h1>{% if archives %}Historique des incidents{% else %}Journal des incidents{% endif %}</h1>
+    <p>Un incident regroupe les mesures consécutives hors de la plage {{ conf.temp_min|floatformat:"-1" }}–{{ conf.temp_max|floatformat:"-1" }} °C.</p>
   </div>
-
-  <div class="resume">
-    <div><b>{{ stats.nb_incidents }}</b><span>incidents (7 jours)</span></div>
-    <div><b>{{ stats.conformite_pct|default_if_none:"--" }} %</b><span>mesures conformes (7 jours)</span></div>
-    <div><b>{{ stats.temp_min|default_if_none:"--" }} °C</b><span>température mini (7 jours)</span></div>
-    <div><b>{{ stats.temp_max|default_if_none:"--" }} °C</b><span>température maxi (7 jours)</span></div>
-  </div>
-
-  <div class="filtres">
-    <a class="{% if not archives %}actif{% endif %}" href="/journal/">📋 Journal</a>
-    <a class="{% if archives %}actif{% endif %}" href="/journal/archives/">🗄️ Historique ({{ nb_archives }})</a>
+  <div class="outils">
     {% if not archives and peut_agir and nb_a_archiver %}
       <form method="post" action="/journal/archiver-termines/" style="margin:0">{% csrf_token %}
-        <button type="submit">🗄️ Archiver les {{ nb_a_archiver }} incident(s) terminé(s)</button></form>
+        <button type="submit"><svg class="ic"><use href="#i-archive"/></svg>Archiver les {{ nb_a_archiver }} incident(s) terminé(s)</button></form>
+    {% endif %}
+    {% if user.is_authenticated %}
+      <a class="bouton" href="/export/incidents.csv"><svg class="ic"><use href="#i-download"/></svg>Exporter le journal</a>
+      <a class="bouton" href="/export/mesures.csv"><svg class="ic"><use href="#i-download"/></svg>Exporter les mesures</a>
     {% endif %}
   </div>
-  <div class="filtres">
-    <a href="?" class="{% if not filtre %}actif{% endif %}">Tous</a>
-    <a href="?statut=ouverts" class="{% if filtre == 'ouverts' %}actif{% endif %}">En cours</a>
-    <a href="?statut=clos" class="{% if filtre == 'clos' %}actif{% endif %}">Terminés</a>
-    <a href="?statut=non_accuses" class="{% if filtre == 'non_accuses' %}actif{% endif %}">Sans accusé de réception</a>
-  </div>
+</div>
 
+<div class="resume">
+  <div><span>Incidents (7 jours)</span><b>{{ stats.nb_incidents }}</b></div>
+  <div><span>Mesures conformes (7 jours)</span><b>{{ stats.conformite_pct|default_if_none:"--" }} %</b></div>
+  <div><span>Température minimale</span><b>{{ stats.temp_min|default_if_none:"--" }} °C</b></div>
+  <div><span>Température maximale</span><b>{{ stats.temp_max|default_if_none:"--" }} °C</b></div>
+</div>
+
+<nav class="onglets">
+  <a class="{% if not archives %}actif{% endif %}" href="/journal/"><svg class="ic"><use href="#i-list"/></svg>Journal</a>
+  <a class="{% if archives %}actif{% endif %}" href="/journal/archives/"><svg class="ic"><use href="#i-archive"/></svg>Historique <span class="compte">{{ nb_archives }}</span></a>
+</nav>
+
+<section class="panneau">
+  <div class="panneau-tete barre-outils">
+    <h2>Incidents</h2>
+    <div class="segment">
+      <a href="?" class="{% if not filtre %}actif{% endif %}">Tous</a>
+      <a href="?statut=ouverts" class="{% if filtre == 'ouverts' %}actif{% endif %}">En cours</a>
+      <a href="?statut=clos" class="{% if filtre == 'clos' %}actif{% endif %}">Terminés</a>
+      <a href="?statut=non_accuses" class="{% if filtre == 'non_accuses' %}actif{% endif %}">Sans accusé</a>
+    </div>
+  </div>
   <div class="defile">
   <table>
-    <thead><tr><th>N°</th><th>Début</th><th>Fin</th><th>Durée</th><th>Niveau</th><th>Mesures</th>
-      <th>T° mini – maxi</th><th>Accusé de réception</th><th>Commentaires</th><th></th></tr></thead>
+    <thead><tr><th>N°</th><th>Début</th><th>Fin</th><th>Durée</th><th>Niveau</th><th class="n">Mesures</th>
+      <th class="n">T° min – max</th><th>Accusé de réception</th><th class="c">Commentaires</th><th></th></tr></thead>
     <tbody>
     {% for inc in page %}
       <tr class="{% if inc.est_ouvert %}en-cours{% endif %}">
         <td>{{ inc.pk }}</td>
         <td>{{ inc.debut|date:"d/m/Y H:i:s" }}</td>
-        <td>{% if inc.fin %}{{ inc.fin|date:"d/m/Y H:i:s" }}{% else %}<span class="badge b-rouge">en cours</span>{% endif %}</td>
+        <td>{% if inc.fin %}{{ inc.fin|date:"d/m/Y H:i:s" }}{% else %}<span class="badge b-rouge">En cours</span>{% endif %}</td>
         <td>{{ inc.duree_lisible }}</td>
-        <td>{% if inc.niveau >= 3 %}<span class="badge b-rouge">critique</span>{% elif inc.niveau == 2 %}<span class="badge b-rouge">sévère</span>{% elif inc.niveau == 1 %}<span class="badge b-orange">alerte</span>{% else %}<span class="badge b-gris">—</span>{% endif %}</td>
-        <td>{{ inc.nb_mesures }}</td>
-        <td>{{ inc.temp_min_obs|floatformat:1 }} – {{ inc.temp_max_obs|floatformat:1 }} °C</td>
-        <td>{% if inc.accuse_par %}<span class="badge b-vert">{{ inc.accuse_par.get_full_name|default:inc.accuse_par.username }}</span><br><span class="petit">{{ inc.accuse_le|date:"d/m H:i" }}</span>{% else %}<span class="badge b-orange">à faire</span>{% endif %}</td>
-        <td>{{ inc.commentaires.all|length }}</td>
+        <td>{% if inc.niveau >= 3 %}<span class="badge b-rouge">Critique</span>{% elif inc.niveau == 2 %}<span class="badge b-sev">Sévère</span>{% elif inc.niveau == 1 %}<span class="badge b-orange">Alerte</span>{% else %}<span class="badge b-gris">—</span>{% endif %}</td>
+        <td class="n">{{ inc.nb_mesures }}</td>
+        <td class="n">{{ inc.temp_min_obs|floatformat:1 }} – {{ inc.temp_max_obs|floatformat:1 }} °C</td>
+        <td>{% if inc.accuse_par %}{{ inc.accuse_par.get_full_name|default:inc.accuse_par.username }} <span class="petit">· {{ inc.accuse_le|date:"d/m H:i" }}</span>{% else %}<span class="badge b-orange">À faire</span>{% endif %}</td>
+        <td class="c">{{ inc.commentaires.all|length }}</td>
         <td><a class="bouton" href="/journal/{{ inc.pk }}/">Ouvrir</a></td>
       </tr>
     {% empty %}
-      <tr><td colspan="10">{% if archives %}Aucun incident archivé pour l'instant.{% else %}Aucun incident : la chaîne du froid est respectée. ✅{% endif %}</td></tr>
+      <tr><td colspan="10" class="vide">{% if archives %}Aucun incident archivé.{% else %}Aucun incident enregistré : la chaîne du froid est respectée.{% endif %}</td></tr>
     {% endfor %}
     </tbody>
   </table>
   </div>
-
   {% if page.has_other_pages %}
   <div class="pages">
-    {% if page.has_previous %}<a class="bouton" href="?statut={{ filtre }}&page={{ page.previous_page_number }}">← Précédent</a>{% endif %}
-    <span class="petit">Page {{ page.number }} / {{ page.paginator.num_pages }}</span>
-    {% if page.has_next %}<a class="bouton" href="?statut={{ filtre }}&page={{ page.next_page_number }}">Suivant →</a>{% endif %}
+    <span>{% if page.has_previous %}<a class="bouton" href="?statut={{ filtre }}&page={{ page.previous_page_number }}"><svg class="ic"><use href="#i-arrow-left"/></svg>Précédent</a>{% endif %}</span>
+    <span class="petit">Page {{ page.number }} sur {{ page.paginator.num_pages }}</span>
+    <span>{% if page.has_next %}<a class="bouton" href="?statut={{ filtre }}&page={{ page.next_page_number }}">Suivant<svg class="ic"><use href="#i-arrow"/></svg></a>{% endif %}</span>
   </div>
   {% endif %}
 </section>

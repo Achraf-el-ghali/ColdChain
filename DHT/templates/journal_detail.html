@@ -3,149 +3,166 @@
 
 {% block style %}
 <style>
-  .grille { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0 4px; }
-  .grille div { background: var(--tuile); border: 1px solid var(--bord); border-radius: 10px; padding: 10px 12px; }
-  .grille span { display: block; color: var(--gris); font-size: .8rem; }
-  .grille b { font-variant-numeric: tabular-nums; }
-  .deux { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
-  .commentaire { background: var(--tuile); border: 1px solid var(--bord); border-radius: 10px;
-                 padding: 10px 12px; margin-bottom: 8px; }
-  .commentaire .petit { margin-bottom: 4px; }
-  .commentaire p { margin: 0; white-space: pre-wrap; }
-  textarea { min-height: 90px; resize: vertical; margin-bottom: 8px; }
-  .frise { list-style: none; margin: 0; padding: 0 0 0 6px; position: relative; }
-  .frise::before { content: ""; position: absolute; left: 21px; top: 6px; bottom: 6px; width: 2px; background: var(--bord); }
-  .frise li { position: relative; display: grid; grid-template-columns: 34px 1fr; gap: 12px; padding: 8px 0;
-              animation: monte .45s cubic-bezier(.2,.8,.2,1) both; }
-  .frise li:nth-child(2) { animation-delay: .06s; } .frise li:nth-child(3) { animation-delay: .12s; }
-  .frise li:nth-child(4) { animation-delay: .18s; } .frise li:nth-child(n+5) { animation-delay: .24s; }
-  .frise .pastille { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
-                     background: var(--tuile); border: 2px solid var(--bord); z-index: 1; font-size: .95rem; }
-  .frise .rouge { border-color: var(--rouge); } .frise .orange { border-color: var(--orange); }
-  .frise .vert { border-color: var(--vert); } .frise .bleu { border-color: var(--bleu); }
-  .frise b { display: block; } .frise p { margin: 2px 0 0; color: var(--gris); font-size: .9rem; white-space: pre-wrap; }
-  .grille div { transition: transform .2s; } .grille div:hover { transform: translateY(-2px); }
-  /* Operateurs affiches selon le niveau de l'incident (etape 1 du TP) */
+  .retour { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 13px; margin-bottom: 10px; }
+  .titre-inc { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .grille { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; }
+  .grille div { padding: 12px 18px; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+  .grille div:nth-child(4n) { border-right: 0; }
+  .grille div:nth-last-child(-n+4) { border-bottom: 0; }
+  .grille span { display: block; color: var(--text-3); font-size: 12px; margin-bottom: 2px; }
+  .grille b { font-weight: 600; font-variant-numeric: tabular-nums; }
   .operateurs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-  .op-carte { background: var(--tuile); border: 1px solid var(--bord); border-radius: 14px; padding: 14px;
-              position: relative; transition: opacity .3s, transform .2s; }
-  .op-carte.inactif { opacity: .45; filter: grayscale(.6); }
-  .op-carte.actif { border-color: var(--orange); box-shadow: 0 0 0 3px var(--orange-fond); }
-  .op-carte.n2.actif, .op-carte.n3.actif { border-color: var(--rouge); box-shadow: 0 0 0 3px var(--rouge-fond); }
-  .op-carte.moi { outline: 2px dashed var(--bleu); outline-offset: 3px; }
-  .op-carte h3 { margin: 0 0 4px; font-size: 1rem; display: flex; justify-content: space-between; align-items: center; }
-  .op-carte .noms { color: var(--gris); font-size: .85rem; min-height: 1.2em; }
+  .op-carte { border: 1px solid var(--border); border-radius: 6px; padding: 12px 14px; background: var(--surface); }
+  .op-carte.inactif { background: var(--surface-2); color: var(--text-3); }
+  .op-carte.actif.n1 { border-color: var(--warn-line); border-top: 3px solid var(--warn); }
+  .op-carte.actif.n2 { border-color: var(--sev-line); border-top: 3px solid var(--sev); }
+  .op-carte.actif.n3 { border-color: var(--crit-line); border-top: 3px solid var(--crit); }
+  .op-carte h3 { margin: 0 0 4px; font-size: 13.5px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .op-carte .noms { color: var(--text-2); font-size: 13px; min-height: 1.2em; }
+  .vous { display: inline-flex; align-items: center; gap: 4px; margin-top: 6px; color: var(--accent); font-size: 12px; font-weight: 500; }
+  .frise { list-style: none; margin: 0; padding: 0; position: relative; }
+  .frise::before { content: ""; position: absolute; left: 13px; top: 8px; bottom: 8px; width: 1px; background: var(--border); }
+  .frise li { position: relative; display: grid; grid-template-columns: 28px 1fr; gap: 12px; padding: 7px 0; }
+  .frise .pastille { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; z-index: 1;
+                     background: var(--surface); border: 1px solid var(--border-strong); color: var(--text-3); }
+  .frise .pastille .ic { width: 14px; height: 14px; }
+  .frise .rouge { color: var(--crit); border-color: var(--crit-line); background: var(--crit-soft); }
+  .frise .orange { color: var(--warn); border-color: var(--warn-line); background: var(--warn-soft); }
+  .frise .vert { color: var(--ok); border-color: var(--ok-line); background: var(--ok-soft); }
+  .frise .bleu { color: var(--accent); border-color: var(--border-strong); background: var(--accent-soft); }
+  .frise b { font-weight: 600; margin-right: 8px; }
+  .frise p { margin: 2px 0 0; color: var(--text-2); font-size: 13px; white-space: pre-wrap; }
+  .commentaire { border-bottom: 1px solid var(--border); padding: 12px 0; }
+  .commentaire:first-child { padding-top: 0; }
   .commentaire .entete-com { display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 4px; }
+  .commentaire .auteur { font-weight: 600; }
+  .commentaire p { margin: 0; white-space: pre-wrap; }
   .commentaire details { margin-top: 6px; }
-  .commentaire details summary { cursor: pointer; color: var(--bleu); font-size: .82rem; list-style: none; display: inline; }
+  .commentaire details summary { cursor: pointer; color: var(--accent); font-size: 12.5px; list-style: none; display: inline-flex; align-items: center; gap: 4px; }
   .commentaire .actions { display: flex; gap: 6px; }
-  .commentaire .actions button { padding: 3px 9px; font-size: .8rem; }
-  @media (max-width: 760px) { .operateurs { grid-template-columns: 1fr; } }
-  @media (max-width: 760px) { .grille { grid-template-columns: 1fr 1fr; } .deux { grid-template-columns: 1fr; } }
+  textarea { min-height: 88px; resize: vertical; margin-bottom: 8px; }
+  @media (max-width: 760px) {
+    .operateurs { grid-template-columns: 1fr; }
+    .grille { grid-template-columns: 1fr 1fr; }
+    .grille div { border-right: 0 !important; border-bottom: 1px solid var(--border) !important; }
+  }
 </style>
 {% endblock %}
 
 {% block contenu %}
-<p>{% if inc.archive %}<a href="/journal/archives/">← Historique</a>{% else %}<a href="/journal/">← Journal des incidents</a>{% endif %}</p>
+{% if inc.archive %}<a class="retour" href="/journal/archives/"><svg class="ic"><use href="#i-arrow-left"/></svg>Historique</a>
+{% else %}<a class="retour" href="/journal/"><svg class="ic"><use href="#i-arrow-left"/></svg>Journal des incidents</a>{% endif %}
 
-<section class="carte">
-  <h1>Incident n°{{ inc.pk }}
-    {% if inc.est_ouvert %}<span class="badge b-rouge">en cours</span>{% else %}<span class="badge b-vert">terminé</span>{% endif %}
-    {% if inc.niveau >= 3 %}<span class="badge b-rouge">critique</span>{% elif inc.niveau == 2 %}<span class="badge b-rouge">sévère</span>{% elif inc.niveau == 1 %}<span class="badge b-orange">alerte</span>{% endif %}
-    {% if inc.archive %}<span class="badge b-bleu">🗄️ archivé</span>{% endif %}
-  </h1>
+<div class="page-tete">
+  <div>
+    <h1 class="titre-inc">Incident n°{{ inc.pk }}
+      {% if inc.est_ouvert %}<span class="badge b-rouge">En cours</span>{% else %}<span class="badge b-vert">Terminé</span>{% endif %}
+      {% if inc.niveau >= 3 %}<span class="badge b-rouge">Critique</span>{% elif inc.niveau == 2 %}<span class="badge b-sev">Sévère</span>{% elif inc.niveau == 1 %}<span class="badge b-orange">Alerte</span>{% endif %}
+      {% if inc.archive %}<span class="badge b-gris">Archivé</span>{% endif %}
+    </h1>
+    <p>Température hors de la plage normale {{ conf.temp_min|floatformat:"-1" }}–{{ conf.temp_max|floatformat:"-1" }} °C.
+      {% if inc.archive %}Archivé le {{ inc.archive_le|date:"d/m/Y H:i" }} par {{ inc.archive_par.get_full_name|default:inc.archive_par.username }}.{% endif %}</p>
+  </div>
   {% if peut_agir and not inc.est_ouvert %}
-  <form method="post" style="margin: 0 0 10px">{% csrf_token %}
-    {% if inc.archive %}
-      <input type="hidden" name="action" value="desarchiver"><button type="submit">↩️ Sortir des archives</button>
-      <span class="petit">Archivé le {{ inc.archive_le|date:"d/m/Y H:i" }} par {{ inc.archive_par.get_full_name|default:inc.archive_par.username }}</span>
-    {% else %}
-      <input type="hidden" name="action" value="archiver"><button type="submit">🗄️ Archiver cet incident</button>
-    {% endif %}
-  </form>
+  <div class="outils">
+    <form method="post" style="margin:0">{% csrf_token %}
+      {% if inc.archive %}
+        <input type="hidden" name="action" value="desarchiver"><button type="submit"><svg class="ic"><use href="#i-arrow-left"/></svg>Sortir des archives</button>
+      {% else %}
+        <input type="hidden" name="action" value="archiver"><button type="submit"><svg class="ic"><use href="#i-archive"/></svg>Archiver</button>
+      {% endif %}
+    </form>
+  </div>
   {% endif %}
-  <p class="sous-titre">Température hors de la plage normale {{ conf.temp_min|floatformat:"-1" }} – {{ conf.temp_max|floatformat:"-1" }} °C.</p>
+</div>
+
+<section class="panneau">
   <div class="grille">
     <div><span>Début</span><b>{{ inc.debut|date:"d/m/Y H:i:s" }}</b></div>
     <div><span>Fin</span><b>{% if inc.fin %}{{ inc.fin|date:"d/m/Y H:i:s" }}{% else %}en cours{% endif %}</b></div>
     <div><span>Durée</span><b>{{ inc.duree_lisible }}</b></div>
     <div><span>Mesures hors plage</span><b>{{ inc.nb_mesures }} (compteur max {{ inc.compteur_max }})</b></div>
-    <div><span>Température mini</span><b>{{ inc.temp_min_obs|floatformat:1 }} °C</b></div>
-    <div><span>Température maxi</span><b>{{ inc.temp_max_obs|floatformat:1 }} °C</b></div>
+    <div><span>Température minimale</span><b>{{ inc.temp_min_obs|floatformat:1 }} °C</b></div>
+    <div><span>Température maximale</span><b>{{ inc.temp_max_obs|floatformat:1 }} °C</b></div>
     <div><span>Niveau atteint</span><b>{{ inc.niveau }} – {{ inc.libelle_niveau }}</b></div>
     <div><span>Notifications</span><b>{{ notifications|length }}</b></div>
   </div>
 </section>
 
-<section class="carte">
-  <h2>👥 Opérateurs sollicités</h2>
-  <p class="sous-titre">Un opérateur intervient à partir de son niveau : op1 dès l'alerte, op2 au niveau sévère,
-    op3 au niveau critique (compteur {{ conf.seuil_op1 }} / {{ conf.seuil_op2 }} / {{ conf.seuil_op3 }}).</p>
-  <div class="operateurs">
-    {% for o in operateurs %}
-      <div class="op-carte n{{ o.niveau }} {% if o.sollicite %}actif{% else %}inactif{% endif %} {% if user.operateur.niveau == o.niveau %}moi{% endif %}">
-        <h3>op{{ o.niveau }} · {{ o.libelle }}
-          {% if o.sollicite %}<span class="badge {% if o.niveau == 1 %}b-orange{% else %}b-rouge{% endif %}">sollicité</span>{% else %}<span class="badge b-gris">pas encore</span>{% endif %}</h3>
-        <div class="noms">{% if o.noms %}{{ o.noms|join:", " }}{% else %}aucun opérateur de ce niveau{% endif %}</div>
-        <div class="petit">{% if o.prevenu_le %}prévenu le {{ o.prevenu_le|date:"d/m H:i:s" }}{% elif o.sollicite %}niveau atteint{% else %}intervient si le compteur atteint {% if o.niveau == 1 %}{{ conf.seuil_op1 }}{% elif o.niveau == 2 %}{{ conf.seuil_op2 }}{% else %}{{ conf.seuil_op3 }}{% endif %}{% endif %}</div>
-        {% if user.operateur.niveau == o.niveau %}<div class="petit" style="margin-top:6px;color:var(--bleu)">👤 c'est vous</div>{% endif %}
-      </div>
-    {% endfor %}
+<section class="panneau">
+  <div class="panneau-tete"><h2><svg class="ic"><use href="#i-users"/></svg>Opérateurs sollicités</h2>
+    <span class="aide">intervention à partir du compteur {{ conf.seuil_op1 }} / {{ conf.seuil_op2 }} / {{ conf.seuil_op3 }}</span></div>
+  <div class="panneau-corps">
+    <div class="operateurs">
+      {% for o in operateurs %}
+        <div class="op-carte n{{ o.niveau }} {% if o.sollicite %}actif{% else %}inactif{% endif %}">
+          <h3>op{{ o.niveau }} · {{ o.libelle }}
+            {% if o.sollicite %}<span class="badge {% if o.niveau == 1 %}b-orange{% elif o.niveau == 2 %}b-sev{% else %}b-rouge{% endif %}">Sollicité</span>{% else %}<span class="badge b-gris">En attente</span>{% endif %}</h3>
+          <div class="noms">{% if o.noms %}{{ o.noms|join:", " }}{% else %}Aucun opérateur de ce niveau{% endif %}</div>
+          <div class="petit">{% if o.prevenu_le %}Prévenu le {{ o.prevenu_le|date:"d/m H:i:s" }}{% elif o.sollicite %}Niveau atteint{% else %}Intervient si le compteur atteint {% if o.niveau == 1 %}{{ conf.seuil_op1 }}{% elif o.niveau == 2 %}{{ conf.seuil_op2 }}{% else %}{{ conf.seuil_op3 }}{% endif %}{% endif %}</div>
+          {% if user.operateur.niveau == o.niveau %}<div class="vous"><svg class="ic"><use href="#i-user"/></svg>Votre niveau</div>{% endif %}
+        </div>
+      {% endfor %}
+    </div>
   </div>
 </section>
 
-<section class="carte">
-  <h2>🕒 Chronologie</h2>
-  <ol class="frise">
-    {% for e in chronologie %}
-      <li><span class="pastille {{ e.couleur }}">{{ e.icone }}</span>
-        <div><b>{{ e.titre }}</b><span class="petit">{{ e.quand|date:"d/m/Y à H:i:s" }}</span><p>{{ e.texte }}</p></div></li>
-    {% endfor %}
-    {% if inc.est_ouvert %}
-      <li><span class="pastille rouge"><span class="point vivant" style="color:var(--rouge)"></span></span>
-        <div><b>Incident en cours</b><span class="petit">depuis {{ inc.duree_lisible }}</span></div></li>
-    {% endif %}
-  </ol>
-</section>
+<div class="grille-2 bloc">
+  <section class="panneau">
+    <div class="panneau-tete"><h2><svg class="ic"><use href="#i-clock"/></svg>Chronologie</h2></div>
+    <div class="panneau-corps">
+      <ol class="frise">
+        {% for e in chronologie %}
+          <li><span class="pastille {{ e.couleur }}"><svg class="ic"><use href="#i-{{ e.icone }}"/></svg></span>
+            <div><b>{{ e.titre }}</b><span class="petit">{{ e.quand|date:"d/m/Y à H:i:s" }}</span><p>{{ e.texte }}</p></div></li>
+        {% endfor %}
+        {% if inc.est_ouvert %}
+          <li><span class="pastille rouge"><svg class="ic"><use href="#i-activity"/></svg></span>
+            <div><b>Incident en cours</b><span class="petit">depuis {{ inc.duree_lisible }}</span></div></li>
+        {% endif %}
+      </ol>
+    </div>
+  </section>
 
-<div class="deux">
-  <section class="carte">
-    <h2>✋ Accusé de réception</h2>
+  <section class="panneau">
+    <div class="panneau-tete"><h2><svg class="ic"><use href="#i-hand"/></svg>Accusé de réception</h2><span class="aide">un seul par incident</span></div>
+    <div class="panneau-corps">
     {% if inc.accuse_par %}
-      <p><span class="badge b-vert">✔ Pris en charge</span></p>
+      <p><span class="badge b-vert"><svg class="ic"><use href="#i-check"/></svg>Pris en charge</span></p>
       <p>Par <b>{{ inc.accuse_par.get_full_name|default:inc.accuse_par.username }}</b>
         le {{ inc.accuse_le|date:"d/m/Y à H:i:s" }}<br>
         <span class="petit">Délai de prise en charge : {{ inc.delai_prise_en_charge|default_if_none:"" }}</span></p>
-      <p class="petit">Un seul accusé de réception par incident (règle du cahier des charges).</p>
     {% elif peut_agir_incident %}
       <p>Personne n'a encore pris cet incident en charge.</p>
       <form method="post">{% csrf_token %}
         <input type="hidden" name="action" value="accuser">
-        <button class="danger" type="submit">✋ J'accuse réception de l'incident</button>
+        <button class="danger" type="submit"><svg class="ic"><use href="#i-hand"/></svg>Accuser réception</button>
       </form>
-      <p class="petit">Un seul accusé de réception par incident : le premier opérateur qui coche le prend en charge.</p>
+      <p class="petit">Le premier opérateur qui accuse réception prend l'incident en charge.</p>
     {% elif peut_agir %}
-      <p><span class="badge b-gris">🔒 pas encore votre niveau</span></p>
-      <p class="petit">{{ raison_refus }}</p>
-    {% else %}
-      <p><span class="badge b-orange">à faire</span></p>
-      <p><a class="bouton primaire" href="/connexion/?next={{ request.path|urlencode }}">Se connecter pour accuser réception</a></p>
+      <p><span class="badge b-gris"><svg class="ic"><use href="#i-lock"/></svg>Ce n'est pas encore votre niveau</span></p>
+      <p class="petit">{{ raison_refus }}</p>    {% else %}
+      <p><span class="badge b-orange">À faire</span></p>
+      <p><a class="bouton primaire" href="/connexion/?next={{ request.path|urlencode }}"><svg class="ic"><use href="#i-login"/></svg>Se connecter</a></p>
     {% endif %}
+    </div>
   </section>
+</div>
 
-  <section class="carte">
-    <h2>Commentaires des opérateurs ({{ commentaires|length }})</h2>
+<section class="panneau">
+  <div class="panneau-tete"><h2><svg class="ic"><use href="#i-message"/></svg>Commentaires des opérateurs</h2><span class="aide">{{ commentaires|length }} commentaire(s)</span></div>
+  <div class="panneau-corps">
     {% for c in commentaires %}
       <div class="commentaire">
         <div class="entete-com">
-          <span class="petit">👤 {{ c.auteur.get_full_name|default:c.auteur.username|default:"compte supprimé" }}
-            {% if c.auteur.operateur %}<span class="badge b-bleu">Op{{ c.auteur.operateur.niveau }}</span>{% elif c.auteur.is_superuser %}<span class="badge b-gris">admin</span>{% endif %}
-            – {{ c.cree_le|date:"d/m/Y H:i" }}{% if c.modifie_le %} · <i>modifié {{ c.modifie_le|date:"d/m H:i" }}</i>{% endif %}</span>
+          <span><span class="auteur">{{ c.auteur.get_full_name|default:c.auteur.username|default:"compte supprimé" }}</span>
+            {% if c.auteur.operateur %}<span class="badge b-bleu">op{{ c.auteur.operateur.niveau }}</span>{% elif c.auteur.is_superuser %}<span class="badge b-gris">admin</span>{% endif %}
+            <span class="petit">· {{ c.cree_le|date:"d/m/Y H:i" }}{% if c.modifie_le %} · modifié le {{ c.modifie_le|date:"d/m H:i" }}{% endif %}</span></span>
         </div>
         <p>{{ c.texte }}</p>
         {% if c.auteur_id == user.pk or user.is_superuser %}
           <details>
-            <summary>✏️ Modifier / supprimer</summary>
+            <summary><svg class="ic"><use href="#i-edit"/></svg>Modifier ou supprimer</summary>
             <form method="post" style="margin-top:8px">{% csrf_token %}
               <input type="hidden" name="commentaire_id" value="{{ c.pk }}">
               <textarea name="texte" maxlength="2000">{{ c.texte }}</textarea>
@@ -158,57 +175,57 @@
         {% endif %}
       </div>
     {% empty %}
-      <p class="petit">Aucun commentaire.</p>
+      <p class="petit" style="margin-top:0">Aucun commentaire.</p>
     {% endfor %}
     {% if peut_agir_incident %}
-      <form method="post">{% csrf_token %}
+      <form method="post" style="margin-top:14px">{% csrf_token %}
         <input type="hidden" name="action" value="commenter">
-        <label for="texte" class="petit">Ajouter au journal (ex. « Journalisation aujourd'hui à 7 h : porte du frigo ouverte, refermée à 7 h 20 »)</label>
-        <textarea id="texte" name="texte" maxlength="2000" required></textarea>
+        <label for="texte">Nouveau commentaire</label>
+        <textarea id="texte" name="texte" maxlength="2000" required placeholder="Ex. : porte de la chambre froide ouverte à 7 h, refermée à 7 h 20."></textarea>
         <button class="primaire" type="submit">Ajouter le commentaire</button>
       </form>
     {% elif peut_agir %}
-      <p class="petit">🔒 {{ raison_refus }}</p>
+      <p class="petit"><svg class="ic"><use href="#i-lock"/></svg> {{ raison_refus }}</p>
     {% elif not user.is_authenticated %}
       <p class="petit"><a href="/connexion/?next={{ request.path|urlencode }}">Connectez-vous</a> pour écrire un commentaire.</p>
     {% endif %}
-  </section>
-</div>
+  </div>
+</section>
 
-<section class="carte">
-  <h2>Mesures pendant l'incident</h2>
+<section class="panneau">
+  <div class="panneau-tete"><h2><svg class="ic"><use href="#i-thermo"/></svg>Mesures pendant l'incident</h2></div>
   <div class="defile">
   <table>
-    <thead><tr><th>N°</th><th>Heure</th><th>Température</th><th>Humidité</th><th>Incident</th><th>Compteur</th><th>op1</th><th>op2</th><th>op3</th></tr></thead>
+    <thead><tr><th>N°</th><th>Heure</th><th class="n">Température</th><th class="n">Humidité</th><th class="c">Incident</th><th class="c">Compteur</th><th class="c">op1</th><th class="c">op2</th><th class="c">op3</th></tr></thead>
     <tbody>
     {% for m in mesures %}
       <tr class="{% if m.incident %}alerte{% endif %}">
-        <td>{{ m.pk }}</td><td>{{ m.dt|date:"d/m H:i:s" }}</td><td>{{ m.temp|floatformat:1 }} °C</td>
-        <td>{{ m.hum|floatformat:0 }} %</td><td>{{ m.incident|yesno:"1,0" }}</td><td>{{ m.compteur }}</td>
-        <td>{{ m.op1|yesno:"1,0" }}</td><td>{{ m.op2|yesno:"1,0" }}</td><td>{{ m.op3|yesno:"1,0" }}</td>
+        <td>{{ m.pk }}</td><td>{{ m.dt|date:"d/m H:i:s" }}</td><td class="n">{{ m.temp|floatformat:1 }} °C</td>
+        <td class="n">{{ m.hum|floatformat:0 }} %</td><td class="c">{{ m.incident|yesno:"1,0" }}</td><td class="c">{{ m.compteur }}</td>
+        <td class="c">{{ m.op1|yesno:"1,0" }}</td><td class="c">{{ m.op2|yesno:"1,0" }}</td><td class="c">{{ m.op3|yesno:"1,0" }}</td>
       </tr>
     {% empty %}
-      <tr><td colspan="9">Aucune mesure.</td></tr>
+      <tr><td colspan="9" class="vide">Aucune mesure.</td></tr>
     {% endfor %}
     </tbody>
   </table>
   </div>
 </section>
 
-<section class="carte">
-  <h2>Notifications envoyées</h2>
+<section class="panneau">
+  <div class="panneau-tete"><h2><svg class="ic"><use href="#i-bell"/></svg>Notifications envoyées</h2></div>
   <div class="defile">
   <table>
-    <thead><tr><th>Heure</th><th>Type</th><th>Canal</th><th>Niveau</th><th>Destinataire</th><th>Résultat</th></tr></thead>
+    <thead><tr><th>Heure</th><th>Type</th><th>Canal</th><th class="c">Niveau</th><th>Destinataire</th><th>Résultat</th></tr></thead>
     <tbody>
     {% for n in notifications %}
       <tr>
         <td>{{ n.cree_le|date:"d/m H:i:s" }}</td><td>{{ n.get_type_display }}</td><td>{{ n.get_canal_display }}</td>
-        <td>{{ n.niveau }}</td><td>{{ n.destinataire }}</td>
-        <td>{% if n.succes %}<span class="badge b-vert">envoyé</span>{% else %}<span class="badge b-rouge" title="{{ n.erreur }}">échec</span>{% endif %}</td>
+        <td class="c">{{ n.niveau }}</td><td>{{ n.destinataire }}</td>
+        <td>{% if n.succes %}<span class="badge b-vert">Envoyée</span>{% else %}<span class="badge b-rouge" title="{{ n.erreur }}">Échec</span>{% endif %}</td>
       </tr>
     {% empty %}
-      <tr><td colspan="6">Aucune notification.</td></tr>
+      <tr><td colspan="6" class="vide">Aucune notification.</td></tr>
     {% endfor %}
     </tbody>
   </table>

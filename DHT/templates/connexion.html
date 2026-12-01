@@ -2,19 +2,21 @@
 {% block titre %}Connexion{% endblock %}
 
 {% block contenu %}
-<section class="carte" style="max-width: 420px; margin: 30px auto;">
-  <h1>Connexion</h1>
-  <p class="sous-titre">Opérateurs et administrateur : accusé de réception, commentaires, exports.</p>
-  {% if form.errors %}
-    <ul class="messages"><li class="error">Nom d'utilisateur ou mot de passe incorrect.</li></ul>
-  {% endif %}
-  <form method="post">{% csrf_token %}
-    <p><label for="id_username">Nom d'utilisateur</label>
-      <input id="id_username" name="username" autocomplete="username" required autofocus></p>
-    <p><label for="id_password">Mot de passe</label>
-      <input id="id_password" type="password" name="password" autocomplete="current-password" required></p>
-    <input type="hidden" name="next" value="{{ next|default:'/journal/' }}">
-    <button class="primaire" type="submit" style="width:100%">Se connecter</button>
-  </form>
+<section class="panneau" style="max-width: 400px; margin: 48px auto;">
+  <div class="panneau-corps" style="padding: 28px">
+    <h1 style="font-size:20px">Connexion</h1>
+    <p class="sous-titre">Espace réservé aux opérateurs et à l'administrateur.</p>
+    {% if form.errors %}
+      <ul class="messages"><li class="error">Nom d'utilisateur ou mot de passe incorrect.</li></ul>
+    {% endif %}
+    <form method="post">{% csrf_token %}
+      <p><label for="id_username">Nom d'utilisateur</label>
+        <input id="id_username" name="username" autocomplete="username" required autofocus></p>
+      <p><label for="id_password">Mot de passe</label>
+        <input id="id_password" type="password" name="password" autocomplete="current-password" required></p>
+      <input type="hidden" name="next" value="{{ next|default:'/journal/' }}">
+      <button class="primaire" type="submit" style="width:100%;justify-content:center;margin-top:6px">Se connecter</button>
+    </form>
+  </div>
 </section>
 {% endblock %}

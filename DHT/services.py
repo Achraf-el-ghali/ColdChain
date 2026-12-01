@@ -181,8 +181,12 @@ def envoyer(texte: str, destinataires: List[Destinataire], type_: str,
     if not conf.notifications_actives or not destinataires:
         raison = ("notifications desactivees" if not conf.notifications_actives
                   else f"aucun operateur de niveau {niveau}")
-        print(f"[ALERTE] (console, {raison}) {texte}", flush=True)
         tracer("console", raison)
+        ligne = f"[ALERTE] (console, {raison}) {texte}"
+        try:
+            print(ligne, flush=True)
+        except UnicodeEncodeError:      # console Windows (cp1252) sans emojis
+            print(ligne.encode("ascii", "replace").decode(), flush=True)
         return traces
 
     clavier = _clavier_accuse(incident, base_url) if avec_bouton else None

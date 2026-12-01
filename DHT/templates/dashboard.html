@@ -111,6 +111,12 @@
   .led-boutons .on-btn { background: linear-gradient(135deg, #2fae7a, #23946c); color: #fff; border-color: transparent; }
   .led-boutons .off-btn { background: linear-gradient(135deg, #e05a5a, #c43d3d); color: #fff; border-color: transparent; }
   code.topic { background: var(--fond); padding: 2px 7px; border-radius: 6px; font-size: .82rem; }
+  /* Graphes humidite et incidents */
+  .deux-graphes { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .deux-graphes .graphe { height: 220px; }
+  .deux-graphes canvas { width: 100%; height: 100%; display: block; }
+  .etape .noms-op { display: block; font-weight: 500; font-size: .72rem; opacity: .85; margin-top: 2px; }
+  @media (max-width: 860px) { .deux-graphes { grid-template-columns: 1fr; } }
   /* IA predictive */
   .ia { display: grid; grid-template-columns: auto 1fr; gap: 18px; align-items: center; }
   .fleche { width: 84px; height: 84px; border-radius: 22px; display: grid; place-items: center; font-size: 2.4rem;
@@ -282,6 +288,24 @@
   </div>
 </section>
 
+<div class="deux-graphes">
+  <section class="carte">
+    <h2>💧 Évolution de l'humidité</h2>
+    <div class="graphe"><canvas id="graphe-hum" role="img" aria-label="Courbe des dernières humidités"></canvas><div class="bulle-mini" id="bulle-hum"></div></div>
+    <div class="legende"><span><i style="background:#2bb3c0"></i>humidité relative (%)</span><span id="hum-resume"></span></div>
+  </section>
+  <section class="carte">
+    <h2>🚨 Incidents par jour (14 jours)</h2>
+    <div class="graphe"><canvas id="graphe-inc" role="img" aria-label="Nombre d'incidents par jour"></canvas></div>
+    <div class="legende">
+      <span><i style="background:var(--orange)"></i>alerte</span>
+      <span><i style="background:#ee6b4d"></i>sévère</span>
+      <span><i style="background:var(--rouge)"></i>critique</span>
+      <span id="inc-resume"></span>
+    </div>
+  </section>
+</div>
+
 <section class="carte">
   <h2>🧾 5 dernières mesures</h2>
   <div class="defile">
@@ -404,7 +428,8 @@
     const icone = { 1: "⚠️", 2: "🟠", 3: "🚨" }[niveau];
     let action;
     if (inc.accuse) action = `<span class="badge b-vert">✔ Pris en charge par ${echapper(inc.accuse_par)}</span>`;
-    else if (PEUT_AGIR) action = `<button class="danger" id="btn-accuser">✋ Accuser réception</button>`;
+    else if (etat.utilisateur.peut_agir_incident) action = `<button class="danger" id="btn-accuser">✋ Accuser réception</button>`;
+    else if (etat.utilisateur.peut_agir) action = `<span class="badge b-gris">🔒 op${etat.utilisateur.niveau_operateur} intervient au niveau ${etat.utilisateur.niveau_operateur}</span>`;
     else action = `<a class="bouton" href="/connexion/?next=/">🔐 Se connecter pour accuser réception</a>`;
     b.className = "n" + niveau;
     b.innerHTML = `<span class="texte"><span class="icone">${icone}</span><span><strong>${titre} — incident n°${inc.id}</strong> depuis ${echapper(inc.duree)}<br>` +
@@ -470,9 +495,9 @@
     const fin = fmtHeure(new Date(pts[pts.length - 1].dt)); g.fillText(fin, w - droite - g.measureText(fin).width, h - 6);
   }
   function animerGraphe() {
-    if (MOINS_ANIM) { progres = 1; dessiner(); return; }
+    if (MOINS_ANIM) { progres = 1; dessiner(); dessinerHumidite(); dessinerIncidents(); return; }
     const t0 = performance.now();
-    (function pas(t) { progres = Math.min(1, (t - t0) / 900); dessiner(); if (progres < 1) requestAnimationFrame(pas); })(t0);
+    (function pas(t) { progres = Math.min(1, (t - t0) / 900); dessiner(); dessinerHumidite(); dessinerIncidents(); if (progres < 1) requestAnimationFrame(pas); })(t0);
   }
   $("graphe").addEventListener("mousemove", (e) => {
     if (!points.length) return;
@@ -607,6 +632,82 @@
     document.head.appendChild(s);
   }
 
+  // ---------- Graphe de l'humidite ----------
+  function dessinerHumidite() {
+    const c = $("graphe-hum"), dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+    c.width = w * dpr; c.height = h * dpr;
+    const g = c.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+    const pts = mesuresGraphe.filter((m) => m.hum !== null);
+    const gauche = 36, droite = 10, haut = 10, bas = 22;
+    g.font = "11px Segoe UI, system-ui, sans-serif"; g.fillStyle = couleur("--gris");
+    if (pts.length < 2) { g.fillText("Pas encore assez de mesures", gauche, h / 2); return; }
+    const vals = pts.map((m) => m.hum);
+    const ymin = Math.max(0, Math.floor((Math.min(...vals) - 5) / 10) * 10), ymax = Math.min(100, Math.ceil((Math.max(...vals) + 5) / 10) * 10);
+    const X = (i) => gauche + (w - gauche - droite) * i / (pts.length - 1);
+    const Y = (v) => haut + (h - haut - bas) * (1 - (v - ymin) / Math.max(1, ymax - ymin));
+    g.strokeStyle = couleur("--bord"); g.lineWidth = 1;
+    for (let v = ymin; v <= ymax; v += 10) { g.beginPath(); g.moveTo(gauche, Y(v)); g.lineTo(w - droite, Y(v)); g.stroke(); g.fillText(v + "%", 4, Y(v) + 4); }
+    const visibles = pts.slice(0, Math.max(2, Math.ceil(pts.length * progres)));
+    const grad = g.createLinearGradient(0, haut, 0, h - bas);
+    grad.addColorStop(0, "rgba(43,179,192,.35)"); grad.addColorStop(1, "rgba(43,179,192,0)");
+    g.beginPath(); visibles.forEach((m, i) => (i ? g.lineTo(X(i), Y(m.hum)) : g.moveTo(X(i), Y(m.hum))));
+    g.lineTo(X(visibles.length - 1), h - bas); g.lineTo(X(0), h - bas); g.closePath(); g.fillStyle = grad; g.fill();
+    g.strokeStyle = "#2bb3c0"; g.lineWidth = 2.2; g.lineJoin = "round"; g.beginPath();
+    visibles.forEach((m, i) => (i ? g.lineTo(X(i), Y(m.hum)) : g.moveTo(X(i), Y(m.hum)))); g.stroke();
+    g.fillStyle = couleur("--gris");
+    g.fillText(fmtHeure(new Date(pts[0].dt)), gauche, h - 6);
+    const fin = fmtHeure(new Date(pts[pts.length - 1].dt)); g.fillText(fin, w - droite - g.measureText(fin).width, h - 6);
+    const moy = vals.reduce((a, b) => a + b, 0) / vals.length;
+    $("hum-resume").textContent = `mini ${Math.round(Math.min(...vals))} % · moyenne ${Math.round(moy)} % · maxi ${Math.round(Math.max(...vals))} %`;
+  }
+
+  // ---------- Graphe des incidents par jour ----------
+  let joursIncidents = [], barresInc = [];
+  function dessinerIncidents() {
+    const c = $("graphe-inc"), dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+    c.width = w * dpr; c.height = h * dpr;
+    const g = c.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+    g.font = "11px Segoe UI, system-ui, sans-serif"; g.fillStyle = couleur("--gris");
+    if (!joursIncidents.length) { g.fillText("Chargement…", 30, h / 2); return; }
+    const gauche = 30, droite = 8, haut = 12, bas = 24;
+    const max = Math.max(2, ...joursIncidents.map((j) => j.nb));
+    const pas = (w - gauche - droite) / joursIncidents.length, largeur = Math.max(6, pas * 0.62);
+    const Y = (v) => haut + (h - haut - bas) * (1 - v / max);
+    g.strokeStyle = couleur("--bord");
+    for (let v = 0; v <= max; v += Math.max(1, Math.round(max / 4))) { g.beginPath(); g.moveTo(gauche, Y(v)); g.lineTo(w - droite, Y(v)); g.stroke(); g.fillText(v, 8, Y(v) + 4); }
+    const teintes = { 0: couleur("--gris"), 1: couleur("--orange"), 2: "#ee6b4d", 3: couleur("--rouge") };
+    barresInc = [];
+    joursIncidents.forEach((j, i) => {
+      const x = gauche + i * pas + (pas - largeur) / 2, hauteur = (Y(0) - Y(j.nb)) * progres;
+      if (j.nb) {
+        g.fillStyle = teintes[j.niveau_max] || teintes[1];
+        const r = Math.min(6, largeur / 2), y = Y(0) - hauteur;
+        g.beginPath(); g.moveTo(x, Y(0)); g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y);
+        g.lineTo(x + largeur - r, y); g.quadraticCurveTo(x + largeur, y, x + largeur, y + r); g.lineTo(x + largeur, Y(0)); g.fill();
+      }
+      barresInc.push({ x, largeur, j });
+      if (i % 2 === 0 || joursIncidents.length <= 7) {
+        const d = new Date(j.date + "T12:00:00"); g.fillStyle = couleur("--gris");
+        const txt = d.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" });
+        g.fillText(txt, x + largeur / 2 - g.measureText(txt).width / 2, h - 6);
+      }
+    });
+    const total = joursIncidents.reduce((a, j) => a + j.nb, 0), duree = joursIncidents.reduce((a, j) => a + j.duree_min, 0);
+    $("inc-resume").textContent = `${total} incident(s) · ${Math.round(duree)} min hors plage au total`;
+  }
+  $("graphe-inc").addEventListener("mousemove", (e) => {
+    const x = e.clientX - e.target.getBoundingClientRect().left;
+    const b = barresInc.find((b) => x >= b.x - 4 && x <= b.x + b.largeur + 4);
+    e.target.title = b ? `${new Date(b.j.date + "T12:00:00").toLocaleDateString("fr-FR")} : ${b.j.nb} incident(s), ${Math.round(b.j.duree_min)} min hors plage` : "";
+  });
+  async function chargerIncidents() {
+    try {
+      const r = await fetch("/api/stats/incidents/?jours=14", { cache: "no-store" });
+      joursIncidents = (await r.json()).jours; dessinerIncidents();
+    } catch (err) { console.error("Erreur /api/stats/incidents/ :", err); }
+  }
+  window.addEventListener("resize", () => { dessinerHumidite(); dessinerIncidents(); });
+
   // ---------- Supervision des brokers ----------
   function afficherBrokers(liste, mqtt) {
     const zone = $("brokers");
@@ -645,7 +746,7 @@
       afficherPrevision(etat.prevision, etat.config, etat.stats_24h); afficherJumeau(etat.jumeau);
       demarrerTempsReel(etat.mqtt);
       $("s-mkt").textContent = fmt1(etat.stats_24h.mkt, " °C");
-      if (premier || animer) animerGraphe(); else { progres = 1; dessiner(); }
+      if (premier || animer) animerGraphe(); else { progres = 1; dessiner(); dessinerHumidite(); }
 
       const m = etat.derniere;
       if (m) {
@@ -657,6 +758,11 @@
         animerNombre($("compteur"), m.compteur, 0, "");
         $("tuile-compteur").classList.toggle("alerte", m.compteur > 0);
         ["op1", "op2", "op3"].forEach((k) => $(k).classList.toggle("on", m[k]));
+        (etat.operateurs || []).forEach((o) => {
+          const el = $("op" + o.niveau); let n = el.querySelector(".noms-op");
+          if (!n) { n = document.createElement("span"); n.className = "noms-op"; el.appendChild(n); }
+          n.textContent = o.noms.length ? "👤 " + o.noms.join(", ") : "";
+        });
         const actifs = ["op1", "op2", "op3"].filter((k) => m[k]);
         $("escalade-texte").textContent = actifs.length ? actifs.join(" + ") + " sollicité(s)" : "aucun opérateur sollicité";
         $("esc-barre").style.width = Math.min(100, 100 * m.compteur / etat.config.seuil_op3) + "%";
@@ -704,5 +810,7 @@
 
   rafraichir();
   setInterval(rafraichir, PERIODE);
+  chargerIncidents();
+  setInterval(chargerIncidents, 60000);
 </script>
 {% endblock %}
